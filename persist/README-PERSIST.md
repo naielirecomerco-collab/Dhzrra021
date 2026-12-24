@@ -19,8 +19,9 @@ Resumo do que mantem o PC vivo depois do corte de 6h do runner:
 - `persist/setup_user.ps1` (roda como Skyro no primeiro logon da VM):
   - copia workspace, configs, sessoes e perfis de apps;
   - instala OpenCode, OpenCode Infinite Rune, Discord e Visual Studio Code silenciosamente;
-  - instala as extensoes do VS Code e importa o Kali Linux no WSL a partir da release
-    `persist-kali` (rootfs com as ferramentas);
+  - extrai o backup offline completo das extensoes do VS Code (`persist-vscode`) e
+    importa o Kali Linux no WSL a partir da release `persist-kali` (rootfs completo
+    descompactado com todas as ferramentas);
   - autentica `gh`, restaura CLI do Rune, sobe os servicos do Flycode e o keepalive.
 - `persist/export-kali.ps1`: agendado para ~5h20 de cada job como Skyro; exporta o
   Kali Linux do WSL, comprime e atualiza `kali-rootfs.tar.gz` na release `persist-kali`

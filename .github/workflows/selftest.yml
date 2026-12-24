@@ -80,11 +80,12 @@ jobs:
           Need 'warp config' 'C:\ProgramData\Cloudflare\warp.db'
           Need 'vscode app' "$u\AppData\Local\Programs\Microsoft VS Code\Code.exe"
           Need 'vscode profile' "$u\AppData\Roaming\Code"
+          Need 'vscode offline zip' 'C:\flycode\vscode-dl\vscode-extensions.zip'
           Need 'kali ready' 'C:\flycode\kali_ready.txt'
           Need 'kali rootfs download' 'C:\flycode\kali-dl\kali-rootfs.tar'
           Need 'kali vhdx' "$u\AppData\Local\wsl\kali-linux\ext4.vhdx"
           $ext = Get-ChildItem "$u\.vscode\extensions" -Directory -ErrorAction SilentlyContinue
-          if ($ext) { Write-Host ("OK   vscode extensions: " + $ext.Count) } else { Write-Host 'FALTA vscode extensions'; $ok = $false }
+          if ($ext -and $ext.Count -ge 10) { Write-Host ("OK   vscode extensions: " + $ext.Count) } else { Write-Host ("FALTA vscode extensions: " + $ext.Count); $ok = $false }
           Write-Host '--- wsl version ---'
           & wsl.exe --version 2>&1 | Select-Object -First 3
           Write-Host '--- kali import log ---'

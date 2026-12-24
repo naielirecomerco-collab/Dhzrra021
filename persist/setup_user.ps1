@@ -169,14 +169,40 @@ if (Test-Path -LiteralPath $ud) {
 Restore-RuneCli (Join-Path $home2 'AppData\Local\Programs\OpenCode Infinite Rune') (Join-Path $home2 'AppData\Roaming\rune-opencode')
 Restore-RuneCli (Join-Path $home2 'AppData\Local\Programs\ai.opencode.desktop') (Join-Path $home2 'AppData\Roaming\rune-opencode.stable')
 
-# 4c. extensoes do VS Code (instala do marketplace no primeiro boot)
+# 4c. VS Code completo: extrai extensoes offline salvas + garante as principais
 try {
+    $extDir = Join-Path $home2 '.vscode\extensions'
+    $extZip = Join-Path $FlyRoot 'vscode-dl\vscode-extensions.zip'
+    $needInstall = $true
+    if (Test-Path -LiteralPath $extZip) {
+        try {
+            Log 'extraindo VS Code completo (extensoes offline)...'
+            New-Item -ItemType Directory -Force -Path $extDir | Out-Null
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [IO.Compression.ZipFile]::ExtractToDirectory($extZip, $extDir)
+            $zipCnt = (Get-ChildItem -LiteralPath $extDir -Directory -ErrorAction SilentlyContinue).Count
+            Log ("VS Code extensoes extraidas: $zipCnt pastas")
+            if ($zipCnt -ge 5) { $needInstall = $false }
+        } catch { Log "ERRO extrair extensoes VS Code: $_" }
+    }
     $codeCmd = Join-Path $home2 'AppData\Local\Programs\Microsoft VS Code\bin\code.cmd'
     if (Test-Path -LiteralPath $codeCmd) {
         $exts = @('ms-python.python','ms-vscode.cpptools','ms-vscode.powershell','ms-vscode-remote.remote-wsl','ms-vscode-remote.remote-ssh')
-        foreach ($ext in $exts) {
-            & $codeCmd --install-extension $ext --force *>> $LogFile
-            Log ("VS Code extensao: $ext")
+        if ($needInstall) {
+            foreach ($ext in $exts) {
+                & $codeCmd --install-extension $ext --force *>> $LogFile
+                Log ("VS Code extensao: $ext")
+            }
+        } else {
+            $installed = @(Get-ChildItem -LiteralPath $extDir -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+            foreach ($ext in $exts) {
+                $id = $ext.ToLower()
+                if (-not ($installed | Where-Object { $_ -like "$id-*" })) {
+                    & $codeCmd --install-extension $ext --force *>> $LogFile
+                    Log ("VS Code extensao faltante instalada: $ext")
+                }
+            }
+            Log 'VS Code completo restaurado do backup offline'
         }
     } else { Log 'VS Code code.cmd nao encontrado; extensoes puladas' }
 } catch { Log "ERRO VS Code extensoes: $_" }

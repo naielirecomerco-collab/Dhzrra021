@@ -7,9 +7,14 @@
   do Kali na release `persist-kali` do repo privado.
 
 ## VS Code
-- Instalado por usuario em `%LOCALAPPDATA%\Programs\Microsoft VS Code`.
-- Extensoes: Python, Pylance, C/C++, PowerShell, Remote - WSL e Remote - SSH.
-- Perfil (settings/keybindings) vai para o `userdata.zip` a cada ciclo de snapshot.
+- Instalado por usuario em `%LOCALAPPDATA%\Programs\Microsoft VS Code` (instalador
+  completo no release `persist-assets`).
+- Conjunto completo de extensoes (Python, Pylance, Debugpy, Python Envs, C/C++,
+  PowerShell, Remote - WSL, Remote - SSH, Remote Explorer) empacotado em
+  `persist-vscode/vscode-extensions.zip` (~734 MB descompactado) e extraido
+  offline no primeiro logon para `%USERPROFILE%\.vscode\extensions`.
+- Perfil (settings/keybindings/snippets/workspaceStorage) vai para o `userdata.zip`
+  a cada ciclo de snapshot e e restaurado em `%APPDATA%\Code`.
 
 ## Kali Linux (rootfs persistido)
 Ferramentas instaladas no rootfs:

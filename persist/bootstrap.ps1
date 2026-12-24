@@ -315,6 +315,21 @@ try {
     }
 } catch { Log "ERRO baixar Kali: $_" }
 
+# ------------------------------------------------------------------ 5a2. VS Code completo (extensoes offline, release persist-vscode)
+try {
+    $gh = (Get-Command gh.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if ($gh -and $Pat) {
+        $env:GH_TOKEN = $Pat
+        $vscDl = Join-Path $FlyRoot 'vscode-dl'
+        New-Item -ItemType Directory -Force -Path $vscDl | Out-Null
+        & $gh release download 'persist-vscode' -R "$Owner/$PrivRepo" -p 'vscode-extensions.zip' -D $vscDl --clobber 2>$null | Out-Null
+        $vscZip = Join-Path $vscDl 'vscode-extensions.zip'
+        if (Test-Path -LiteralPath $vscZip) {
+            Log ('VS Code extensoes baixadas: {0:N1} MB' -f ((Get-Item -LiteralPath $vscZip).Length / 1MB))
+        } else { Log 'vscode-extensions.zip ausente na release persist-vscode' }
+    }
+} catch { Log "ERRO baixar VS Code extensoes: $_" }
+
 # ------------------------------------------------------------------ 5b. WARP (MSI machine-wide + config restaurada)
 try {
     $warpMsi = Get-ChildItem (Join-Path $FlyRoot 'installers') -Filter 'Cloudflare_WARP*.msi' -File -ErrorAction SilentlyContinue | Select-Object -First 1
