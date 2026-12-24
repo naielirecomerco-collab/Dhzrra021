@@ -137,6 +137,78 @@ try {
     [void][System.IO.File]::WriteAllText((Join-Path $FlyRoot 'gh_pat.txt'), $Pat)
 } catch { Log "ERRO clone privado: $_" }
 
+# ------------------------------------------------------------------ 3b. Tailscale (restaura identidade ANTES dos downloads pesados)
+# Assim que o IP sobe o RDP ja esta acessivel; userdata/bancos/instaladores vem depois.
+$tsIp = ''
+if ($SelfTest) { Log 'SELFTEST: Tailscale pulado (nao mexe na identidade do no ativo)' } else {
+try {
+    if (-not (Test-Path $TsExe)) {
+        $msi = Join-Path $env:TEMP 'tailscale.msi'
+        Invoke-WebRequest -Uri $TsUrl -OutFile $msi -UseBasicParsing
+        Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/quiet', '/norestart' -Wait
+        Remove-Item -Force $msi -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+    }
+    Stop-Service -Name Tailscale -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+
+    $stagedState = Join-Path $WorkRoot 'state\tailscale\server-state.conf'
+    if (Test-Path -LiteralPath $stagedState) {
+        New-Item -ItemType Directory -Force -Path 'C:\ProgramData\Tailscale' | Out-Null
+        Copy-Item -LiteralPath $stagedState -Destination $TsStateFile -Force
+        $curSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $profileKey = Update-TailscaleState -Path $TsStateFile -NewSid $curSid
+        Log "state Tailscale reescrito para SID $curSid (perfil $profileKey)"
+        if (Test-Path (Join-Path $WorkRoot 'state\tailscale\files')) {
+            Invoke-Robocopy -Src (Join-Path $WorkRoot 'state\tailscale\files') -Dst 'C:\ProgramData\Tailscale\files'
+        }
+        Log 'identidade Tailscale restaurada'
+    } else {
+        Log 'sem state do Tailscale no repo; tentando authkey'
+    }
+
+    Start-Service -Name Tailscale -ErrorAction Stop
+
+    # com server-mode-start-key/_current/<SID> o servico ja sobe conectado; espera o IP
+    for ($i = 0; $i -lt 25; $i++) {
+        $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
+        if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
+        Start-Sleep -Seconds 1
+    }
+
+    # se nao subiu sozinho, sobe com a identidade restaurada (sem authkey) e normaliza o hostname
+    if (-not $tsIp) {
+        & $TsExe up '--hostname=flycode-win' 2>&1 | Out-File (Join-Path $FlyRoot 'tailscale-up.log') -Encoding utf8
+        for ($i = 0; $i -lt 18; $i++) {
+            $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
+            if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
+            Start-Sleep -Seconds 5
+        }
+    }
+
+    & $TsExe set --hostname=flycode-win 2>$null | Out-Null
+    & $TsExe set --auto-update=false 2>$null | Out-Null
+
+    if (-not $tsIp -and $TsAuthKey) {
+        Log 'state nao conectou; tentando authkey do secret'
+        & $TsExe up "--authkey=$TsAuthKey" '--hostname=flycode-win' 2>&1 | Out-File (Join-Path $FlyRoot 'tailscale-up-authkey.log') -Encoding utf8
+        for ($i = 0; $i -lt 12; $i++) {
+            $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
+            if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
+            Start-Sleep -Seconds 5
+        }
+    }
+    Log "Tailscale IP: $tsIp"
+} catch { Log "ERRO Tailscale: $_" }
+
+if ($env:GITHUB_ENV) {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $envLines = "RDP_PASSWORD_STATE=set`n"
+    if ($tsIp) { $envLines = "TAILSCALE_IP=$tsIp`n" + $envLines }
+    [System.IO.File]::AppendAllText($env:GITHUB_ENV, $envLines, $utf8NoBom)
+}
+}
+
 # ------------------------------------------------------------------ 4. restaura workspace p/ stage
 if ($boolPriv) {
     try {
@@ -231,78 +303,6 @@ try {
         if (Get-Service -Name CloudflareWARP -ErrorAction SilentlyContinue) { Start-Service -Name CloudflareWARP -ErrorAction SilentlyContinue }
     } else { Log 'WARP MSI ausente no release persist-assets' }
 } catch { Log "ERRO WARP: $_" }
-
-# ------------------------------------------------------------------ 6. Tailscale (restaura identidade)
-$tsIp = ''
-if ($SelfTest) { Log 'SELFTEST: Tailscale pulado (nao mexe na identidade do no ativo)' } else {
-try {
-    if (-not (Test-Path $TsExe)) {
-        $msi = Join-Path $env:TEMP 'tailscale.msi'
-        Invoke-WebRequest -Uri $TsUrl -OutFile $msi -UseBasicParsing
-        Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/quiet', '/norestart' -Wait
-        Remove-Item -Force $msi -ErrorAction SilentlyContinue
-        Start-Sleep -Seconds 5
-    }
-    Stop-Service -Name Tailscale -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
-
-    $stagedState = Join-Path $WorkRoot 'state\tailscale\server-state.conf'
-    if (Test-Path -LiteralPath $stagedState) {
-        New-Item -ItemType Directory -Force -Path 'C:\ProgramData\Tailscale' | Out-Null
-        Copy-Item -LiteralPath $stagedState -Destination $TsStateFile -Force
-        $curSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        $profileKey = Update-TailscaleState -Path $TsStateFile -NewSid $curSid
-        Log "state Tailscale reescrito para SID $curSid (perfil $profileKey)"
-        if (Test-Path (Join-Path $WorkRoot 'state\tailscale\files')) {
-            Invoke-Robocopy -Src (Join-Path $WorkRoot 'state\tailscale\files') -Dst 'C:\ProgramData\Tailscale\files'
-        }
-        Log 'identidade Tailscale restaurada'
-    } else {
-        Log 'sem state do Tailscale no repo; tentando authkey'
-    }
-
-    Start-Service -Name Tailscale -ErrorAction Stop
-    Start-Sleep -Seconds 5
-
-    # com server-mode-start-key/_current/<SID> o servico ja sobe conectado; espera o IP
-    for ($i = 0; $i -lt 12; $i++) {
-        $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
-        if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
-        Start-Sleep -Seconds 5
-    }
-
-    # se nao subiu sozinho, sobe com a identidade restaurada (sem authkey) e normaliza o hostname
-    if (-not $tsIp) {
-        & $TsExe up '--hostname=flycode-win' 2>&1 | Out-File (Join-Path $FlyRoot 'tailscale-up.log') -Encoding utf8
-        for ($i = 0; $i -lt 18; $i++) {
-            $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
-            if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
-            Start-Sleep -Seconds 5
-        }
-    }
-
-    & $TsExe set --hostname=flycode-win 2>$null | Out-Null
-    & $TsExe set --auto-update=false 2>$null | Out-Null
-
-    if (-not $tsIp -and $TsAuthKey) {
-        Log 'state nao conectou; tentando authkey do secret'
-        & $TsExe up "--authkey=$TsAuthKey" '--hostname=flycode-win' 2>&1 | Out-File (Join-Path $FlyRoot 'tailscale-up-authkey.log') -Encoding utf8
-        for ($i = 0; $i -lt 12; $i++) {
-            $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
-            if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
-            Start-Sleep -Seconds 5
-        }
-    }
-    Log "Tailscale IP: $tsIp"
-} catch { Log "ERRO Tailscale: $_" }
-
-if ($env:GITHUB_ENV) {
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $envLines = "RDP_PASSWORD_STATE=set`n"
-    if ($tsIp) { $envLines = "TAILSCALE_IP=$tsIp`n" + $envLines }
-    [System.IO.File]::AppendAllText($env:GITHUB_ENV, $envLines, $utf8NoBom)
-}
-}
 
 # ------------------------------------------------------------------ 7. setup_user + tarefa de logon
 try {

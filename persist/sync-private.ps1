@@ -7,14 +7,14 @@
   pode ser chamado com -Once.
 #>
 param(
-    [int]$IntervalSeconds = 300,
+    [int]$IntervalSeconds = 120,
     [switch]$Once,
     [switch]$ForcePublish,
     [string]$RepoDir = 'C:\persist\Rinzler021',
     [string]$UserWorkDir = 'C:\Users\Skyro\Documents\Default Project',
     [string]$StageWorkDir = 'C:\flycode\stage\Default Project',
     [string]$LogFile = 'C:\flycode\sync.log',
-    [string]$DbIntervalSeconds = 600
+    [int]$DbIntervalSeconds = 240
 )
 
 $ErrorActionPreference = 'Continue'
