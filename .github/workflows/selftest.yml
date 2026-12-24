@@ -1,0 +1,53 @@
+name: SelfTest
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: rdp-selftest
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  boot-test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      GH_PAT: ${{ secrets.GH_PAT }}
+      RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+      SELFTEST: '1'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Bootstrap (sem Tailscale)
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\persist\bootstrap.ps1"
+          Write-Host "--- bootstrap.log ---"
+          Get-Content C:\flycode\bootstrap.log -ErrorAction SilentlyContinue | Select-Object -Last 40
+          if (-not (Select-String -Path C:\flycode\bootstrap.log -Pattern 'SELFTEST RESULT: user=Skyro' -Quiet)) {
+            throw 'selftest falhou: bootstrap nao chegou no SELFTEST RESULT'
+          }
+
+      - name: Verificacoes extras
+        shell: powershell
+        run: |
+          $ok = $true
+          if (-not (Test-Path 'C:\flycode\stage\Default Project\RuneMobile\pc\flycode_service.py')) { Write-Host 'FALTA flycode_service.py no stage'; $ok = $false }
+          if (-not (Test-Path 'C:\flycode\stage\config\opencode\service.json')) { Write-Host 'FALTA config opencode'; $ok = $false }
+          if (-not (Test-Path 'C:\flycode\stage\share\opencode')) { Write-Host 'FALTA share opencode'; $ok = $false }
+          if (-not (Test-Path 'C:\flycode\setup_user.ps1')) { Write-Host 'FALTA setup_user.ps1'; $ok = $false }
+          if (-not (Test-Path 'C:\persist\Rinzler021\.git')) { Write-Host 'FALTA clone privado'; $ok = $false }
+          $t = Get-ScheduledTask -TaskName 'FlycodeFirstLogon' -ErrorAction SilentlyContinue
+          if (-not $t) { Write-Host 'FALTA task FlycodeFirstLogon'; $ok = $false } else { Write-Host ('task principal: ' + $t.Principal.UserId + ' logon=' + $t.Principal.LogonType) }
+          $ts = Get-Content 'C:\persist\Rinzler021\state\current.txt' -Raw -ErrorAction SilentlyContinue
+          Write-Host '--- current.txt (repo privado) ---'
+          if ($ts) { ($ts -split "`n" | Where-Object { $_ -notmatch '^password:' }) -join "`n" } else { Write-Host 'current.txt ausente neste repo' }
+          Write-Host '--- git remote config ---'
+          git -C 'C:\persist\Rinzler021' remote -v
+          if (-not $ok) { throw 'verificacoes extras falharam' }
+          Write-Host 'SELFTEST ALL OK'

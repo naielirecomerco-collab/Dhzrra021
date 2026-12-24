@@ -91,25 +91,30 @@ function Sync-Once([switch]$DoDb) {
 
     $src = if (Test-Path -LiteralPath $UserWorkDir) { $UserWorkDir } else { $StageWorkDir }
     if (Test-Path -LiteralPath $src) {
-        $exDirs = @('.gradle', 'build', '__pycache__', '.idea', 'extracted_rune')
+        # extracted_rune (com ou sem espaco no nome) tem ~500MB de binarios reextraiveis: fora do git
+        $exDirs = @('.gradle', 'build', '__pycache__', '.idea', '.git', 'extracted_rune', '*extracted_rune*')
         $exFiles = @('*.pyc', '*.tmp')
         Invoke-Robocopy -Src $src -Dst (Join-Path $RepoDir 'work\Default Project') -ExcludeDirs $exDirs -ExcludeFiles $exFiles -Mirror
     }
 
     # Tailscale node state (identidade + chaves -> mesmo IP no proximo boot)
     $tsState = 'C:\ProgramData\Tailscale\server-state.conf'
-    if (Test-Path -LiteralPath $tsState) {
-        New-Item -ItemType Directory -Force -Path (Join-Path $RepoDir 'state\tailscale') | Out-Null
-        Copy-Item -LiteralPath $tsState -Destination (Join-Path $RepoDir 'state\tailscale\server-state.conf') -Force -ErrorAction SilentlyContinue
-    }
-    if (Test-Path -LiteralPath 'C:\ProgramData\Tailscale\files') {
-        Invoke-Robocopy -Src 'C:\ProgramData\Tailscale\files' -Dst (Join-Path $RepoDir 'state\tailscale\files') -Mirror
-    }
+    try {
+        if (Test-Path -LiteralPath $tsState) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $RepoDir 'state\tailscale') | Out-Null
+            Copy-Item -LiteralPath $tsState -Destination (Join-Path $RepoDir 'state\tailscale\server-state.conf') -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path -LiteralPath 'C:\ProgramData\Tailscale\files') {
+            Invoke-Robocopy -Src 'C:\ProgramData\Tailscale\files' -Dst (Join-Path $RepoDir 'state\tailscale\files') -Mirror
+        }
+    } catch { }
 
     # OpenCode config
-    if (Test-Path -LiteralPath 'C:\Users\Skyro\.config\opencode') {
-        Invoke-Robocopy -Src 'C:\Users\Skyro\.config\opencode' -Dst (Join-Path $RepoDir 'state\opencode\config') -Mirror
-    }
+    try {
+        if (Test-Path -LiteralPath 'C:\Users\Skyro\.config\opencode') {
+            Invoke-Robocopy -Src 'C:\Users\Skyro\.config\opencode' -Dst (Join-Path $RepoDir 'state\opencode\config') -Mirror
+        }
+    } catch { }
     # OpenCode share (texto/agentes). O banco vai para release (state-db), nao para o git.
     foreach ($f in @('agents-md.json')) {
         $p = Join-Path 'C:\Users\Skyro\.local\share\opencode' $f

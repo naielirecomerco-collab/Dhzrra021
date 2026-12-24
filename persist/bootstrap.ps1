@@ -24,6 +24,7 @@ $LogFile     = Join-Path $FlyRoot 'bootstrap.log'
 $TsStateFile = 'C:\ProgramData\Tailscale\server-state.conf'
 $TsExe       = "$env:ProgramFiles\Tailscale\tailscale.exe"
 $TsUrl       = 'https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi'
+$SelfTest    = ($env:SELFTEST -eq '1')
 
 New-Item -ItemType Directory -Force -Path $FlyRoot, $StageRoot | Out-Null
 
@@ -135,6 +136,7 @@ try {
 
 # ------------------------------------------------------------------ 6. Tailscale (restaura identidade)
 $tsIp = ''
+if ($SelfTest) { Log 'SELFTEST: Tailscale pulado (nao mexe na identidade do no ativo)' } else {
 try {
     if (-not (Test-Path $TsExe)) {
         $msi = Join-Path $env:TEMP 'tailscale.msi'
@@ -186,6 +188,7 @@ try {
 
 if ($tsIp) { "TAILSCALE_IP=$tsIp" | Out-File $env:GITHUB_ENV -Append -Encoding utf8 }
 "RDP_PASSWORD_STATE=set" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+}
 
 # ------------------------------------------------------------------ 7. setup_user + tarefa de logon
 try {
@@ -198,6 +201,15 @@ try {
 } catch { Log "ERRO tarefa logon: $_" }
 
 # ------------------------------------------------------------------ 8. current.txt no repo privado
+if ($SelfTest) {
+    $u = Get-LocalUser -Name $User -ErrorAction SilentlyContinue
+    $stCount = (Get-ChildItem -LiteralPath $StageRoot -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count
+    $wkCount = if (Test-Path (Join-Path $StageRoot 'Default Project')) { (Get-ChildItem -LiteralPath (Join-Path $StageRoot 'Default Project') -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count } else { 0 }
+    $tk = Get-ScheduledTask -TaskName 'FlycodeFirstLogon' -ErrorAction SilentlyContinue
+    $tsStateOk = Test-Path (Join-Path $WorkRoot 'state\tailscale\server-state.conf')
+    Log "SELFTEST RESULT: user=$($u.Name) stageFiles=$stCount workFiles=$wkCount task=$($tk.TaskName) tailscaleStateInRepo=$tsStateOk rdpReg=$((Get-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server').fDenyTSConnections)"
+    exit 0
+}
 if ($boolPriv) {
     try {
         $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
