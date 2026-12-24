@@ -1,0 +1,39 @@
+name: Watchdog
+
+on:
+  schedule:
+    # rede de seguranca: de hora em hora confere se existe runner RDP ativo;
+    # se a corrente automatica quebrar, dispara um novo main.yml
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ensure-runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Disparar RDP se nao houver run ativo
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$REPO/actions/workflows/main.yml/runs"
+          auth="Authorization: Bearer $GH_PAT"
+          running=$(curl -sS -H "$auth" -H 'Accept: application/vnd.github+json' "$api?status=in_progress&per_page=1" | jq -r '.total_count // 0')
+          queued=$(curl -sS -H "$auth" -H 'Accept: application/vnd.github+json' "$api?status=queued&per_page=1" | jq -r '.total_count // 0')
+          echo "main.yml: in_progress=$running queued=$queued"
+          if [ "$running" -eq 0 ] && [ "$queued" -eq 0 ]; then
+            code=$(curl -sS -o /tmp/dispatch.out -w '%{http_code}' -X POST \
+              -H "$auth" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+              -H 'Content-Type: application/json' \
+              -d '{"ref":"main"}' \
+              "https://api.github.com/repos/$REPO/actions/workflows/main.yml/dispatches")
+            echo "dispatch http=$code"
+            test "$code" = "204"
+          else
+            echo 'runner RDP ativo; nada a fazer'
+          fi
