@@ -5,9 +5,8 @@ Resumo do que mantem o PC vivo depois do corte de 6h do runner:
 - `.github/workflows/main.yml` (repo publico `Dhzrra021`):
   - `concurrency: rdp-chain` cancela o job antigo quando o novo comeca.
   - a cada ~5h40m o proprio job chama a API `workflow_dispatch` usando o secret
-    `GH_PAT` para iniciar o proximo job.
-  - `schedule: 25 9 * * *` (UTC) sobe o primeiro job depois do corte do job antigo.
-- `.github/workflows/watchdog.yml`: de hora em hora verifica se existe run ativo do
+    `GH_PAT` para iniciar o proximo job (sem depender de schedule do GitHub).
+- `.github/workflows/watchdog.yml`: a cada 5 min verifica se existe run ativo do
   `main.yml`; se nao existir, dispara um.
 - `persist/bootstrap.ps1` (roda como runneradmin no inicio do job):
   - cria o usuario `Skyro` com a senha fixa do secret `RDP_PASSWORD`;

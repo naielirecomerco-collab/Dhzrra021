@@ -2,9 +2,6 @@ name: RDP
 
 on:
   workflow_dispatch:
-  schedule:
-    # rede de seguranca: se a corrente automatica quebrar, um novo job sobe 1x por dia
-    - cron: '25 9 * * *'
 
 permissions:
   contents: write
@@ -43,7 +40,7 @@ jobs:
           if (Test-Path $ready) { Write-Host 'perfil Skyro pronto (user_ready.txt)' }
           else { Write-Warning 'setup_user nao terminou em 10 min; segue mesmo assim' }
 
-      - name: Iniciar sync privado (commit+push a cada 5 min)
+      - name: Iniciar sync privado (snapshots a cada 2 min)
         shell: powershell
         run: |
           $script = Join-Path $env:GITHUB_WORKSPACE 'persist\sync-private.ps1'
@@ -52,7 +49,7 @@ jobs:
             try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Once *> 'C:\flycode\sync-boot.log' } catch {}
             # loop em background
             Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$script`"" -WindowStyle Hidden -RedirectStandardOutput 'C:\flycode\sync-loop.log' -RedirectStandardError 'C:\flycode\sync-loop.err'
-            Write-Host 'sync privado em background (300s)'
+            Write-Host 'sync privado em background (120s)'
           } else {
             Write-Warning "sync-private.ps1 nao encontrado"
           }
