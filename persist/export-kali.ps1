@@ -48,6 +48,12 @@ try {
 
     Log 'exportando WSL kali-linux (pode levar 1-2 min)...'
     & wsl.exe --export $KaliName $tar *> (Join-Path $Root 'kali-export-wsl.log')
+    if (-not (Test-Path -LiteralPath $tar) -or ((Get-Item -LiteralPath $tar -ErrorAction SilentlyContinue).Length -lt 1024)) {
+        Log 'export com distro ativa falhou; terminando Kali e tentando novamente'
+        & wsl.exe --terminate $KaliName 2>$null | Out-Null
+        Start-Sleep -Seconds 2
+        & wsl.exe --export $KaliName $tar *> (Join-Path $Root 'kali-export-wsl.log')
+    }
     if (-not (Test-Path -LiteralPath $tar)) { Log 'wsl --export falhou'; exit 1 }
     $tarMb = (Get-Item -LiteralPath $tar).Length / 1MB
     Log ('tar exportado: {0:N0} MB' -f $tarMb)

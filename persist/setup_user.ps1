@@ -221,6 +221,11 @@ try {
     $sc2.Arguments = '-d kali-linux'
     $sc2.WorkingDirectory = $home2
     $sc2.Save()
+    $sc3 = $ws.CreateShortcut((Join-Path $home2 'Desktop\Salvar Kali.lnk'))
+    $sc3.TargetPath = 'powershell.exe'
+    $sc3.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "C:\flycode\export-kali.ps1"'
+    $sc3.WindowStyle = 7
+    $sc3.Save()
     Log 'atalhos criados'
 } catch { Log "ERRO atalhos: $_" }
 
