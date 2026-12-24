@@ -33,6 +33,16 @@ jobs:
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\persist\bootstrap.ps1"
           if ($LASTEXITCODE -ne 0) { Write-Warning "bootstrap rc=$LASTEXITCODE" }
 
+      - name: Preparar perfil do Skyro (setup_user como Skyro)
+        shell: powershell
+        run: |
+          Start-ScheduledTask -TaskName 'FlycodeFirstLogon' -ErrorAction SilentlyContinue
+          $ready = 'C:\flycode\user_ready.txt'
+          for ($i = 0; $i -lt 120 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 5 }
+          Get-Content C:\flycode\setup_user.log -Tail 40 -ErrorAction SilentlyContinue
+          if (Test-Path $ready) { Write-Host 'perfil Skyro pronto (user_ready.txt)' }
+          else { Write-Warning 'setup_user nao terminou em 10 min; segue mesmo assim' }
+
       - name: Iniciar sync privado (commit+push a cada 5 min)
         shell: powershell
         run: |

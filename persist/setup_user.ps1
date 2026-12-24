@@ -125,7 +125,7 @@ if (Test-Path -LiteralPath $instSrc) {
             [void](Install-Wait $f.FullName '--silent' $runeExe 240)
         } elseif ($n -like 'discordsetup*' -and -not (Test-Path -LiteralPath $discUpdater)) {
             Log 'instalando Discord (squirrel)'
-            [void](Install-Wait $f.FullName '-s' $discUpdater 240)
+            [void](Install-Wait $f.FullName '-s' $discUpdater 90)
             Start-Sleep -Seconds 5
             Get-Process Discord,DiscordSetup -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt (Get-Date).AddMinutes(-10) } | Stop-Process -Force -ErrorAction SilentlyContinue
         }

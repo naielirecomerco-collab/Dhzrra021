@@ -296,8 +296,12 @@ try {
     Log "Tailscale IP: $tsIp"
 } catch { Log "ERRO Tailscale: $_" }
 
-if ($tsIp) { "TAILSCALE_IP=$tsIp" | Out-File $env:GITHUB_ENV -Append -Encoding utf8 }
-"RDP_PASSWORD_STATE=set" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+if ($env:GITHUB_ENV) {
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $envLines = "RDP_PASSWORD_STATE=set`n"
+    if ($tsIp) { $envLines = "TAILSCALE_IP=$tsIp`n" + $envLines }
+    [System.IO.File]::AppendAllText($env:GITHUB_ENV, $envLines, $utf8NoBom)
+}
 }
 
 # ------------------------------------------------------------------ 7. setup_user + tarefa de logon
