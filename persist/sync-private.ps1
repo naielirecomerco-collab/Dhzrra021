@@ -268,7 +268,7 @@ function Sync-Once([switch]$DoDb) {
         # extracted_rune (com ou sem espaco no nome) tem ~500MB de binarios reextraiveis: fora do git
         $exDirs = @('.gradle', 'build', '__pycache__', '.idea', '.git', 'extracted_rune', '*extracted_rune*')
         $exFiles = @('*.pyc', '*.tmp')
-        Invoke-Robocopy -Src $src -Dst (Join-Path $RepoDir 'work\Default Project') -ExcludeDirs $exDirs -ExcludeFiles $exFiles -Mirror
+        $null = Invoke-Robocopy -Src $src -Dst (Join-Path $RepoDir 'work\Default Project') -ExcludeDirs $exDirs -ExcludeFiles $exFiles -Mirror
     }
 
     # Tailscale node state (identidade + chaves -> mesmo IP no proximo boot)
@@ -279,14 +279,14 @@ function Sync-Once([switch]$DoDb) {
             Copy-Item -LiteralPath $tsState -Destination (Join-Path $RepoDir 'state\tailscale\server-state.conf') -Force -ErrorAction SilentlyContinue
         }
         if (Test-Path -LiteralPath 'C:\ProgramData\Tailscale\files' -ErrorAction SilentlyContinue) {
-            Invoke-Robocopy -Src 'C:\ProgramData\Tailscale\files' -Dst (Join-Path $RepoDir 'state\tailscale\files') -Mirror
+            $null = Invoke-Robocopy -Src 'C:\ProgramData\Tailscale\files' -Dst (Join-Path $RepoDir 'state\tailscale\files') -Mirror
         }
     } catch { }
 
     # OpenCode config
     try {
         if (Test-Path -LiteralPath 'C:\Users\Skyro\.config\opencode') {
-            Invoke-Robocopy -Src 'C:\Users\Skyro\.config\opencode' -Dst (Join-Path $RepoDir 'state\opencode\config') -Mirror
+            $null = Invoke-Robocopy -Src 'C:\Users\Skyro\.config\opencode' -Dst (Join-Path $RepoDir 'state\opencode\config') -Mirror
         }
     } catch { }
     # OpenCode share (texto/agentes). O banco vai para release (state-db), nao para o git.
@@ -298,7 +298,7 @@ function Sync-Once([switch]$DoDb) {
         }
     }
     if (Test-Path -LiteralPath 'C:\Users\Skyro\.local\share\opencode\agents-md') {
-        Invoke-Robocopy -Src 'C:\Users\Skyro\.local\share\opencode\agents-md' -Dst (Join-Path $RepoDir 'state\opencode\share\agents-md') -Mirror
+        $null = Invoke-Robocopy -Src 'C:\Users\Skyro\.local\share\opencode\agents-md' -Dst (Join-Path $RepoDir 'state\opencode\share\agents-md') -Mirror
     }
 
     # git add/commit
