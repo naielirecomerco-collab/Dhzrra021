@@ -114,6 +114,7 @@ if (Test-Path -LiteralPath $instSrc) {
     $ocExe = Join-Path $home2 'AppData\Local\Programs\ai.opencode.desktop\opencode-desktop.exe'
     $runeExe = Join-Path $home2 'AppData\Local\Programs\OpenCode Infinite Rune\opencode-desktop.exe'
     $discUpdater = Join-Path $home2 'AppData\Local\Discord\Update.exe'
+    $vsCodeExe = Join-Path $home2 'AppData\Local\Programs\Microsoft VS Code\Code.exe'
 
     foreach ($f in $dlFiles) {
         $n = $f.Name.ToLower()
@@ -128,6 +129,9 @@ if (Test-Path -LiteralPath $instSrc) {
             [void](Install-Wait $f.FullName '-s' $discUpdater 90)
             Start-Sleep -Seconds 5
             Get-Process Discord,DiscordSetup -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt (Get-Date).AddMinutes(-10) } | Stop-Process -Force -ErrorAction SilentlyContinue
+        } elseif ($n -like '*vscode*setup*.exe' -and -not (Test-Path -LiteralPath $vsCodeExe)) {
+            Log 'instalando Visual Studio Code (user, silent)'
+            [void](Install-Wait $f.FullName '/VERYSILENT /NORESTART /MERGETASKS=!runcode' $vsCodeExe 180)
         }
     }
 }
@@ -150,6 +154,9 @@ if (Test-Path -LiteralPath $ud) {
     if (Test-Path (Join-Path $ud 'OpenCodeDesktop\browser-profile-c2fce166')) {
         Invoke-Robocopy -Src (Join-Path $ud 'OpenCodeDesktop\browser-profile-c2fce166') -Dst (Join-Path $home2 'AppData\Local\co.anomaly.opencode\browser-profile-c2fce166')
     }
+    if (Test-Path (Join-Path $ud 'VSCode\Code')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'VSCode\Code') -Dst (Join-Path $home2 'AppData\Roaming\Code')
+    }
     if (Test-Path (Join-Path $ud 'Desktop')) {
         Invoke-Robocopy -Src (Join-Path $ud 'Desktop') -Dst (Join-Path $home2 'Desktop')
     }
@@ -161,6 +168,61 @@ if (Test-Path -LiteralPath $ud) {
 # 4b. CLI do Rune/OpenCode desktop: copia do Program Files para o cache do Roaming
 Restore-RuneCli (Join-Path $home2 'AppData\Local\Programs\OpenCode Infinite Rune') (Join-Path $home2 'AppData\Roaming\rune-opencode')
 Restore-RuneCli (Join-Path $home2 'AppData\Local\Programs\ai.opencode.desktop') (Join-Path $home2 'AppData\Roaming\rune-opencode.stable')
+
+# 4c. extensoes do VS Code (instala do marketplace no primeiro boot)
+try {
+    $codeCmd = Join-Path $home2 'AppData\Local\Programs\Microsoft VS Code\bin\code.cmd'
+    if (Test-Path -LiteralPath $codeCmd) {
+        $exts = @('ms-python.python','ms-vscode.cpptools','ms-vscode.powershell','ms-vscode-remote.remote-wsl','ms-vscode-remote.remote-ssh')
+        foreach ($ext in $exts) {
+            & $codeCmd --install-extension $ext --force *>> $LogFile
+            Log ("VS Code extensao: $ext")
+        }
+    } else { Log 'VS Code code.cmd nao encontrado; extensoes puladas' }
+} catch { Log "ERRO VS Code extensoes: $_" }
+
+# 4d. Kali Linux no WSL (importa rootfs persistido)
+try {
+    $kaliName = 'kali-linux'
+    $kaliBase = Join-Path $home2 'AppData\Local\wsl\kali-linux'
+    $kaliImg = Join-Path $FlyRoot 'kali-dl\kali-rootfs.tar.gz'
+    $hasKali = $false
+    foreach ($k in (Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue)) {
+        $kp = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
+        if ($kp -and $kp.DistributionName -eq $kaliName) { $hasKali = $true }
+    }
+    if (-not $hasKali -and (Test-Path -LiteralPath $kaliImg)) {
+        Log 'importando Kali Linux no WSL...'
+        New-Item -ItemType Directory -Force -Path $kaliBase | Out-Null
+        & wsl.exe --import $kaliName $kaliBase $kaliImg --version 2 *> (Join-Path $FlyRoot 'kali-import.log')
+        $importRc = $LASTEXITCODE
+        Log ("kali import rc=" + $importRc)
+        if ($importRc -eq 0) { Set-Content -LiteralPath (Join-Path $FlyRoot 'kali_ready.txt') -Value ((Get-Date).ToString('o')) -Encoding UTF8 }
+    } elseif ($hasKali) {
+        Log 'Kali Linux ja registrado no WSL'
+        Set-Content -LiteralPath (Join-Path $FlyRoot 'kali_ready.txt') -Value ((Get-Date).ToString('o')) -Encoding UTF8
+    } else {
+        Log "imagem Kali ausente em $kaliImg"
+    }
+    if ($hasKali -or (Test-Path -LiteralPath $kaliImg)) { & wsl.exe --set-default $kaliName 2>$null | Out-Null }
+} catch { Log "ERRO Kali WSL: $_" }
+
+# 4e. atalhos na Area de Trabalho
+try {
+    $ws = New-Object -ComObject WScript.Shell
+    $vsc = Join-Path $home2 'AppData\Local\Programs\Microsoft VS Code\Code.exe'
+    if (Test-Path -LiteralPath $vsc) {
+        $sc = $ws.CreateShortcut((Join-Path $home2 'Desktop\Visual Studio Code.lnk'))
+        $sc.TargetPath = $vsc
+        $sc.Save()
+    }
+    $sc2 = $ws.CreateShortcut((Join-Path $home2 'Desktop\Kali Linux.lnk'))
+    $sc2.TargetPath = 'C:\Windows\System32\wsl.exe'
+    $sc2.Arguments = '-d kali-linux'
+    $sc2.WorkingDirectory = $home2
+    $sc2.Save()
+    Log 'atalhos criados'
+} catch { Log "ERRO atalhos: $_" }
 
 # 5. gh auth para o Skyro (usa o PAT salvo pelo bootstrap)
 try {

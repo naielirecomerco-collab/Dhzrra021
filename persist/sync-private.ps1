@@ -200,6 +200,10 @@ function Publish-UserDataZip {
     $ocEx = @('Cache','Code Cache','GPUCache','DawnGraphiteCache','DawnWebGPUCache','Crashpad','ShaderCache','GrShaderCache','CacheStorage')
     Invoke-Robocopy -Src (Join-Path $Skyro 'AppData\Local\co.anomaly.opencode\browser-profile-c2fce166') -Dst (Join-Path $stage 'OpenCodeDesktop\browser-profile-c2fce166') -ExcludeDirs $ocEx -ExcludeFiles @('lockfile') -Mirror -Retries 0
 
+    # VS Code: settings/keybindings/snippets (sem caches)
+    $vscEx = @('Cache','CachedData','CachedExtensionVSIXs','CachedProfilesData','Code Cache','GPUCache','DawnGraphiteCache','DawnWebGPUCache','Service Worker','Crashpad','logs')
+    Invoke-Robocopy -Src (Join-Path $Skyro 'AppData\Roaming\Code') -Dst (Join-Path $stage 'VSCode\Code') -ExcludeDirs $vscEx -Mirror -Retries 0
+
     # Cloudflare WARP config/registro
     $cfDst = Join-Path $stage 'Cloudflare'
     New-Item -ItemType Directory -Force -Path $cfDst | Out-Null

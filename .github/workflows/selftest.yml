@@ -13,7 +13,7 @@ permissions:
 jobs:
   boot-test:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       GH_PAT: ${{ secrets.GH_PAT }}
       RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
@@ -44,7 +44,7 @@ jobs:
           Write-Host ('task principal: ' + $t.Principal.UserId + ' logon=' + $t.Principal.LogonType)
           Start-ScheduledTask -TaskName 'FlycodeFirstLogon'
           $ready = 'C:\flycode\user_ready.txt'
-          for ($i = 0; $i -lt 100 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 5 }
+          for ($i = 0; $i -lt 200 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 5 }
           Write-Host ("user_ready: " + (Test-Path $ready))
           Write-Host '--- setup_user.log (tail) ---'
           Get-Content C:\flycode\setup_user.log -ErrorAction SilentlyContinue | Select-Object -Last 80
@@ -78,6 +78,17 @@ jobs:
           Need 'rune app' "$u\AppData\Local\Programs\OpenCode Infinite Rune\opencode-desktop.exe"
           Need 'discord app' "$u\AppData\Local\Discord\Update.exe"
           Need 'warp config' 'C:\ProgramData\Cloudflare\warp.db'
+          Need 'vscode app' "$u\AppData\Local\Programs\Microsoft VS Code\Code.exe"
+          Need 'vscode profile' "$u\AppData\Roaming\Code"
+          Need 'kali ready' 'C:\flycode\kali_ready.txt'
+          Need 'kali rootfs download' 'C:\flycode\kali-dl\kali-rootfs.tar.gz'
+          Need 'kali vhdx' "$u\AppData\Local\wsl\kali-linux\ext4.vhdx"
+          $ext = Get-ChildItem "$u\.vscode\extensions" -Directory -ErrorAction SilentlyContinue
+          if ($ext) { Write-Host ("OK   vscode extensions: " + $ext.Count) } else { Write-Host 'FALTA vscode extensions'; $ok = $false }
+          Write-Host '--- wsl version ---'
+          & wsl.exe --version 2>&1 | Select-Object -First 3
+          Write-Host '--- kali import log ---'
+          Get-Content C:\flycode\kali-import.log -ErrorAction SilentlyContinue | Select-Object -Last 5
           $cli1 = Get-ChildItem "$u\AppData\Roaming\rune-opencode\cli" -Recurse -Filter 'opencode-cli.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           $cli2 = Get-ChildItem "$u\AppData\Roaming\rune-opencode.stable\cli" -Recurse -Filter 'opencode-cli.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($cli1) { Write-Host ("OK   rune cli: " + $cli1.FullName + " (" + $cli1.Length + ")") } else { Write-Host 'FALTA rune cli'; $ok = $false }

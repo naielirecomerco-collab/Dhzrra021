@@ -1,0 +1,83 @@
+#requires -Version 5.1
+<#
+  export-kali.ps1 - exporta o Kali Linux do WSL (rootfs completo com as ferramentas
+  instaladas) e publica na release persist-kali do repo privado Rinzler021.
+  Roda como Skyro (task FlycodeSaveKali agendada perto do handoff).
+#>
+$ErrorActionPreference = 'Continue'
+$Root = 'C:\flycode'
+$LogFile = Join-Path $Root 'export-kali.log'
+$Owner = 'naielirecomerco-collab'
+$PrivRepo = 'Rinzler021'
+$KaliName = 'kali-linux'
+
+function Log([string]$m) {
+    $line = '{0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m
+    try { Add-Content -Path $LogFile -Value $line -Encoding UTF8 } catch {}
+    Write-Output $line
+}
+
+if (-not (Test-Path -LiteralPath $Root)) { New-Item -ItemType Directory -Force -Path $Root | Out-Null }
+
+$mutex = New-Object System.Threading.Mutex($false, 'Global\FlycodeKaliExport')
+$has = $false
+try {
+    $has = $mutex.WaitOne(5000)
+    if (-not $has) { Log 'outra exportacao do Kali em andamento'; exit 0 }
+
+    $patFile = Join-Path $Root 'gh_pat.txt'
+    if (-not (Test-Path -LiteralPath $patFile)) { Log 'gh_pat.txt ausente'; exit 1 }
+    $tok = (Get-Content -LiteralPath $patFile -Raw).Trim()
+    if (-not $tok) { Log 'token vazio'; exit 1 }
+    $env:GH_TOKEN = $tok
+    $gh = 'C:\Program Files\GitHub CLI\gh.exe'
+    if (-not (Test-Path -LiteralPath $gh)) { Log 'gh.exe ausente'; exit 1 }
+
+    $hasKali = $false
+    foreach ($k in (Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue)) {
+        $kp = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
+        if ($kp -and $kp.DistributionName -eq $KaliName) { $hasKali = $true }
+    }
+    if (-not $hasKali) { Log 'Kali Linux nao registrado neste usuario'; exit 0 }
+
+    $outDir = Join-Path $Root 'kali-export'
+    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    $tar = Join-Path $outDir 'kali.tar'
+    $gz = Join-Path $outDir 'kali-rootfs.tar.gz'
+    Remove-Item -LiteralPath $tar, $gz -Force -ErrorAction SilentlyContinue
+
+    Log 'exportando WSL kali-linux (pode levar 1-2 min)...'
+    & wsl.exe --export $KaliName $tar *> (Join-Path $Root 'kali-export-wsl.log')
+    if (-not (Test-Path -LiteralPath $tar)) { Log 'wsl --export falhou'; exit 1 }
+    $tarMb = (Get-Item -LiteralPath $tar).Length / 1MB
+    Log ('tar exportado: {0:N0} MB' -f $tarMb)
+
+    Log 'comprimindo (gzip -1)...'
+    $gzip = 'C:\Program Files\Git\usr\bin\gzip.exe'
+    if (-not (Test-Path -LiteralPath $gzip)) { $gzip = 'gzip.exe' }
+    $p = Start-Process -FilePath $gzip -ArgumentList @('-1', '-c', "`"$tar`"") -RedirectStandardOutput $gz -NoNewWindow -PassThru -Wait
+    if (-not (Test-Path -LiteralPath $gz) -or (Get-Item -LiteralPath $gz).Length -lt 1024) { Log 'gzip falhou'; exit 1 }
+    $gzMb = (Get-Item -LiteralPath $gz).Length / 1MB
+    Log ('gzip pronto: {0:N1} MB' -f $gzMb)
+    Remove-Item -LiteralPath $tar -Force -ErrorAction SilentlyContinue
+
+    if ($gzMb -gt 1900) { Log ("AVISO: imagem {0:N1} MB acima do limite de 2GB do release" -f $gzMb) }
+
+    & $gh release view 'persist-kali' -R "$Owner/$PrivRepo" 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        & $gh release create 'persist-kali' -R "$Owner/$PrivRepo" -t 'persist-kali' -n 'Kali Linux WSL rootfs com ferramentas' 2>$null | Out-Null
+        Start-Sleep -Seconds 2
+    }
+    Log 'enviando para a release persist-kali...'
+    & $gh release upload 'persist-kali' $gz -R "$Owner/$PrivRepo" --clobber 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Log ('upload ok: kali-rootfs.tar.gz ({0:N1} MB)' -f $gzMb)
+        Remove-Item -LiteralPath $gz -Force -ErrorAction SilentlyContinue
+    } else {
+        Log ('upload falhou rc=' + $LASTEXITCODE)
+    }
+} catch {
+    Log ('ERRO export kali: ' + $_.Exception.Message)
+} finally {
+    if ($has) { try { $mutex.ReleaseMutex() } catch {} }
+}

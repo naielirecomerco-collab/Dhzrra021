@@ -286,6 +286,23 @@ try {
     }
 } catch { Log "ERRO baixar instaladores: $_" }
 
+# ------------------------------------------------------------------ 5a. Kali Linux WSL rootfs (release persist-kali)
+try {
+    $gh = (Get-Command gh.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if ($gh -and $Pat) {
+        $env:GH_TOKEN = $Pat
+        $kaliDl = Join-Path $FlyRoot 'kali-dl'
+        New-Item -ItemType Directory -Force -Path $kaliDl | Out-Null
+        & $gh release download 'persist-kali' -R "$Owner/$PrivRepo" -p 'kali-rootfs.tar.gz' -D $kaliDl --clobber 2>$null | Out-Null
+        $kaliImg = Join-Path $kaliDl 'kali-rootfs.tar.gz'
+        if (Test-Path -LiteralPath $kaliImg) {
+            Log ('Kali rootfs baixado: {0:N1} MB' -f ((Get-Item -LiteralPath $kaliImg).Length / 1MB))
+        } else {
+            Log 'kali-rootfs.tar.gz ausente na release persist-kali'
+        }
+    }
+} catch { Log "ERRO baixar Kali: $_" }
+
 # ------------------------------------------------------------------ 5b. WARP (MSI machine-wide + config restaurada)
 try {
     $warpMsi = Get-ChildItem (Join-Path $FlyRoot 'installers') -Filter 'Cloudflare_WARP*.msi' -File -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -313,6 +330,19 @@ try {
     Register-ScheduledTask -TaskName 'FlycodeFirstLogon' -Action $action -Trigger $trigger -Settings $settings -User "$env:COMPUTERNAME\$User" -Password $RdpPassword -RunLevel Limited -Force | Out-Null
     Log 'tarefa FlycodeFirstLogon registrada'
 } catch { Log "ERRO tarefa logon: $_" }
+
+# ------------------------------------------------------------------ 7b. export automatico do Kali antes do handoff (5h30)
+try {
+    Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'persist\export-kali.ps1') -Destination (Join-Path $FlyRoot 'export-kali.ps1') -Force
+    if (-not $SelfTest) {
+        $saveAt = (Get-Date).AddMinutes(330)
+        $actK = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\flycode\export-kali.ps1"'
+        $trgK = New-ScheduledTaskTrigger -Once -At $saveAt
+        $setK = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName 'FlycodeSaveKali' -Action $actK -Trigger $trgK -Settings $setK -User "$env:COMPUTERNAME\$User" -Password $RdpPassword -RunLevel Limited -Force | Out-Null
+        Log ("tarefa FlycodeSaveKali registrada para " + $saveAt.ToString('HH:mm'))
+    }
+} catch { Log "ERRO tarefa save kali: $_" }
 
 # ------------------------------------------------------------------ 8. current.txt no repo privado
 if ($SelfTest) {
