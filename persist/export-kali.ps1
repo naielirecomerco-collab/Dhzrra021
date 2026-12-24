@@ -43,8 +43,8 @@ try {
     $outDir = Join-Path $Root 'kali-export'
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     $tar = Join-Path $outDir 'kali.tar'
-    $gz = Join-Path $outDir 'kali-rootfs.tar.gz'
-    Remove-Item -LiteralPath $tar, $gz -Force -ErrorAction SilentlyContinue
+    $zst = Join-Path $outDir 'kali-rootfs.tar.zst'
+    Remove-Item -LiteralPath $tar, $zst -Force -ErrorAction SilentlyContinue
 
     Log 'exportando WSL kali-linux (pode levar 1-2 min)...'
     & wsl.exe --export $KaliName $tar *> (Join-Path $Root 'kali-export-wsl.log')
@@ -58,16 +58,17 @@ try {
     $tarMb = (Get-Item -LiteralPath $tar).Length / 1MB
     Log ('tar exportado: {0:N0} MB' -f $tarMb)
 
-    Log 'comprimindo (gzip -1)...'
-    $gzip = 'C:\Program Files\Git\usr\bin\gzip.exe'
-    if (-not (Test-Path -LiteralPath $gzip)) { $gzip = 'gzip.exe' }
-    $p = Start-Process -FilePath $gzip -ArgumentList @('-1', '-c', "`"$tar`"") -RedirectStandardOutput $gz -NoNewWindow -PassThru -Wait
-    if (-not (Test-Path -LiteralPath $gz) -or (Get-Item -LiteralPath $gz).Length -lt 1024) { Log 'gzip falhou'; exit 1 }
-    $gzMb = (Get-Item -LiteralPath $gz).Length / 1MB
-    Log ('gzip pronto: {0:N1} MB' -f $gzMb)
+    Log 'comprimindo (zstd -8 multi-thread)...'
+    $zstd = 'C:\tools\zstd\zstd.exe'
+    if (-not (Test-Path -LiteralPath $zstd)) { $zstd = 'C:\flycode\installers\zstd.exe' }
+    if (-not (Test-Path -LiteralPath $zstd)) { Log 'zstd.exe ausente'; exit 1 }
+    & $zstd -T0 -8 -f $tar -o $zst 2>&1 | Out-File (Join-Path $Root 'kali-zstd-export.log') -Encoding utf8
+    if (-not (Test-Path -LiteralPath $zst) -or (Get-Item -LiteralPath $zst).Length -lt 1024) { Log 'zstd falhou'; exit 1 }
+    $zstMb = (Get-Item -LiteralPath $zst).Length / 1MB
+    Log ('zstd pronto: {0:N1} MB' -f $zstMb)
     Remove-Item -LiteralPath $tar -Force -ErrorAction SilentlyContinue
 
-    if ($gzMb -gt 1900) { Log ("AVISO: imagem {0:N1} MB acima do limite de 2GB do release" -f $gzMb) }
+    if ($zstMb -gt 1900) { Log ("AVISO: imagem {0:N1} MB acima do limite de 2GB do release" -f $zstMb) }
 
     & $gh release view 'persist-kali' -R "$Owner/$PrivRepo" 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) {
@@ -75,10 +76,10 @@ try {
         Start-Sleep -Seconds 2
     }
     Log 'enviando para a release persist-kali...'
-    & $gh release upload 'persist-kali' $gz -R "$Owner/$PrivRepo" --clobber 2>$null | Out-Null
+    & $gh release upload 'persist-kali' $zst -R "$Owner/$PrivRepo" --clobber 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) {
-        Log ('upload ok: kali-rootfs.tar.gz ({0:N1} MB)' -f $gzMb)
-        Remove-Item -LiteralPath $gz -Force -ErrorAction SilentlyContinue
+        Log ('upload ok: kali-rootfs.tar.zst ({0:N1} MB)' -f $zstMb)
+        Remove-Item -LiteralPath $zst -Force -ErrorAction SilentlyContinue
     } else {
         Log ('upload falhou rc=' + $LASTEXITCODE)
     }

@@ -185,7 +185,7 @@ try {
 try {
     $kaliName = 'kali-linux'
     $kaliBase = Join-Path $home2 'AppData\Local\wsl\kali-linux'
-    $kaliImg = Join-Path $FlyRoot 'kali-dl\kali-rootfs.tar.gz'
+    $kaliImg = Join-Path $FlyRoot 'kali-dl\kali-rootfs.tar'
     $hasKali = $false
     foreach ($k in (Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue)) {
         $kp = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue

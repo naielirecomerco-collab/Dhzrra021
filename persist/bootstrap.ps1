@@ -293,12 +293,24 @@ try {
         $env:GH_TOKEN = $Pat
         $kaliDl = Join-Path $FlyRoot 'kali-dl'
         New-Item -ItemType Directory -Force -Path $kaliDl | Out-Null
-        & $gh release download 'persist-kali' -R "$Owner/$PrivRepo" -p 'kali-rootfs.tar.gz' -D $kaliDl --clobber 2>$null | Out-Null
-        $kaliImg = Join-Path $kaliDl 'kali-rootfs.tar.gz'
-        if (Test-Path -LiteralPath $kaliImg) {
-            Log ('Kali rootfs baixado: {0:N1} MB' -f ((Get-Item -LiteralPath $kaliImg).Length / 1MB))
+        $zst = Join-Path $kaliDl 'kali-rootfs.tar.zst'
+        $tar = Join-Path $kaliDl 'kali-rootfs.tar'
+        & $gh release download 'persist-kali' -R "$Owner/$PrivRepo" -p 'kali-rootfs.tar.zst' -D $kaliDl --clobber 2>$null | Out-Null
+        if (Test-Path -LiteralPath $zst) {
+            Log ('Kali rootfs baixado (zst): {0:N1} MB' -f ((Get-Item -LiteralPath $zst).Length / 1MB))
+            if (-not (Test-Path -LiteralPath $tar)) {
+                $zstd = 'C:\tools\zstd\zstd.exe'
+                if (-not (Test-Path -LiteralPath $zstd)) { $zstd = Join-Path $FlyRoot 'installers\zstd.exe' }
+                if (Test-Path -LiteralPath $zstd) {
+                    & $zstd -d -f --no-progress $zst -o $tar 2>&1 | Out-File (Join-Path $FlyRoot 'kali-zstd.log') -Encoding utf8
+                    if (Test-Path -LiteralPath $tar) {
+                        Log ('Kali rootfs descompactado: {0:N0} MB' -f ((Get-Item -LiteralPath $tar).Length / 1MB))
+                        Remove-Item -LiteralPath $zst -Force -ErrorAction SilentlyContinue
+                    } else { Log 'falha ao descompactar Kali rootfs' }
+                } else { Log 'zstd.exe ausente para descompactar Kali' }
+            }
         } else {
-            Log 'kali-rootfs.tar.gz ausente na release persist-kali'
+            Log 'kali-rootfs.tar.zst ausente na release persist-kali'
         }
     }
 } catch { Log "ERRO baixar Kali: $_" }

@@ -81,7 +81,7 @@ jobs:
           Need 'vscode app' "$u\AppData\Local\Programs\Microsoft VS Code\Code.exe"
           Need 'vscode profile' "$u\AppData\Roaming\Code"
           Need 'kali ready' 'C:\flycode\kali_ready.txt'
-          Need 'kali rootfs download' 'C:\flycode\kali-dl\kali-rootfs.tar.gz'
+          Need 'kali rootfs download' 'C:\flycode\kali-dl\kali-rootfs.tar'
           Need 'kali vhdx' "$u\AppData\Local\wsl\kali-linux\ext4.vhdx"
           $ext = Get-ChildItem "$u\.vscode\extensions" -Directory -ErrorAction SilentlyContinue
           if ($ext) { Write-Host ("OK   vscode extensions: " + $ext.Count) } else { Write-Host 'FALTA vscode extensions'; $ok = $false }
