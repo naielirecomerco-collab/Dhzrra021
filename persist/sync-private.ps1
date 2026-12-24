@@ -246,11 +246,11 @@ function Sync-Once([switch]$DoDb) {
     # Tailscale node state (identidade + chaves -> mesmo IP no proximo boot)
     $tsState = 'C:\ProgramData\Tailscale\server-state.conf'
     try {
-        if (Test-Path -LiteralPath $tsState) {
+        if (Test-Path -LiteralPath $tsState -ErrorAction SilentlyContinue) {
             New-Item -ItemType Directory -Force -Path (Join-Path $RepoDir 'state\tailscale') | Out-Null
             Copy-Item -LiteralPath $tsState -Destination (Join-Path $RepoDir 'state\tailscale\server-state.conf') -Force -ErrorAction SilentlyContinue
         }
-        if (Test-Path -LiteralPath 'C:\ProgramData\Tailscale\files') {
+        if (Test-Path -LiteralPath 'C:\ProgramData\Tailscale\files' -ErrorAction SilentlyContinue) {
             Invoke-Robocopy -Src 'C:\ProgramData\Tailscale\files' -Dst (Join-Path $RepoDir 'state\tailscale\files') -Mirror
         }
     } catch { }
