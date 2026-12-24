@@ -24,19 +24,21 @@ Resumo do que mantem o PC vivo depois do corte de 6h do runner:
     descompactado com todas as ferramentas);
   - autentica `gh`, restaura CLI do Rune, sobe os servicos do Flycode e o keepalive.
 - `persist/export-kali.ps1`: agendado para ~5h20 de cada job como Skyro; exporta o
-  Kali Linux do WSL, comprime e atualiza `kali-rootfs.tar.gz` na release `persist-kali`
-  antes do handoff para o proximo runner.
-- `persist/sync-private.ps1` (loop de 5 min no runner):
+  Kali Linux do WSL, comprime com `zstd` e atualiza `kali-rootfs.tar.zst` na release
+  `persist-kali` antes do handoff para o proximo runner.
+- `persist/sync-private.ps1` (loop de 2 min no runner):
   - espelha o workspace, config OpenCode e state do Tailscale no repo privado;
-  - a cada 10 min gera snapshots SQLite (OpenCode + Rune) e um zip dos perfis de
-    apps nas releases `state-db` / `persist-userdata` do repo privado.
+  - a cada 4 min gera snapshots SQLite (OpenCode + Rune) e um zip dos perfis de
+    apps (inclui perfil do VS Code) nas releases `state-db` / `persist-userdata` do
+    repo privado.
 
 ## Onde ver o estado atual
 
 - Repo privado `naielirecomerco-collab/Rinzler021`: `state/current.txt` (IP, usuario,
   senha, run atual), `work/Default Project`, `state/tailscale/server-state.conf`.
 - Releases do repo privado: `state-db` (bancos), `persist-userdata` (perfis de apps),
-  `persist-assets` (instaladores).
+  `persist-assets` (instaladores), `persist-kali` (rootfs Kali WSL em zstd),
+  `persist-vscode` (extensoes do VS Code offline).
 
 ## Acesso
 
