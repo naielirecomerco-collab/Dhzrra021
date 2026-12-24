@@ -9,6 +9,7 @@
 param(
     [int]$IntervalSeconds = 300,
     [switch]$Once,
+    [switch]$ForcePublish,
     [string]$RepoDir = 'C:\persist\Rinzler021',
     [string]$UserWorkDir = 'C:\Users\Skyro\Documents\Default Project',
     [string]$StageWorkDir = 'C:\flycode\stage\Default Project',
@@ -293,8 +294,13 @@ function Sync-Once([switch]$DoDb) {
     }
 
     if ($DoDb) {
-        Publish-DbSnapshot
-        Publish-UserDataZip
+        # antes do primeiro logon do Skyro o perfil ainda nao existe: nao sobrescrever backups
+        if ($ForcePublish -or (Test-Path -LiteralPath 'C:\flycode\user_ready.txt')) {
+            Publish-DbSnapshot
+            Publish-UserDataZip
+        } else {
+            Log 'snapshots aguardando primeiro logon do Skyro (user_ready.txt)'
+        }
     }
 }
 
@@ -311,7 +317,8 @@ if ($Once) {
 $lastDb = [DateTime]::MinValue
 while ($true) {
     try {
-        $doDb = ((Get-Date) - $lastDb).TotalSeconds -ge $DbIntervalSeconds
+        $ready = $ForcePublish -or (Test-Path -LiteralPath 'C:\flycode\user_ready.txt')
+        $doDb = $ready -and (((Get-Date) - $lastDb).TotalSeconds -ge $DbIntervalSeconds)
         Sync-Once -DoDb:$doDb
         if ($doDb) { $lastDb = Get-Date }
     } catch {
