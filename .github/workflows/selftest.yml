@@ -13,7 +13,7 @@ permissions:
 jobs:
   boot-test:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       GH_PAT: ${{ secrets.GH_PAT }}
       RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
@@ -28,26 +28,71 @@ jobs:
         run: |
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\persist\bootstrap.ps1"
           Write-Host "--- bootstrap.log ---"
-          Get-Content C:\flycode\bootstrap.log -ErrorAction SilentlyContinue | Select-Object -Last 40
+          Get-Content C:\flycode\bootstrap.log -ErrorAction SilentlyContinue | Select-Object -Last 50
           if (-not (Select-String -Path C:\flycode\bootstrap.log -Pattern 'SELFTEST RESULT: user=Skyro' -Quiet)) {
             throw 'selftest falhou: bootstrap nao chegou no SELFTEST RESULT'
           }
+          if (-not (Select-String -Path C:\flycode\bootstrap.log -Pattern 'SELFTEST TSSTATE: profile=profile-b132 current=profile-b132 start=profile-b132' -Quiet)) {
+            throw 'selftest falhou: rewrite do state Tailscale'
+          }
 
-      - name: Verificacoes extras
+      - name: Rodar setup_user como Skyro
+        shell: powershell
+        run: |
+          $t = Get-ScheduledTask -TaskName 'FlycodeFirstLogon' -ErrorAction SilentlyContinue
+          if (-not $t) { throw 'task FlycodeFirstLogon ausente' }
+          Write-Host ('task principal: ' + $t.Principal.UserId + ' logon=' + $t.Principal.LogonType)
+          Start-ScheduledTask -TaskName 'FlycodeFirstLogon'
+          $ready = 'C:\flycode\user_ready.txt'
+          for ($i = 0; $i -lt 100 -and -not (Test-Path $ready); $i++) { Start-Sleep -Seconds 5 }
+          Write-Host ("user_ready: " + (Test-Path $ready))
+          Write-Host '--- setup_user.log (tail) ---'
+          Get-Content C:\flycode\setup_user.log -ErrorAction SilentlyContinue | Select-Object -Last 80
+          if (-not (Test-Path $ready)) {
+            $info = Get-ScheduledTaskInfo -TaskName 'FlycodeFirstLogon' -ErrorAction SilentlyContinue
+            Write-Host ("task last result: " + $info.LastTaskResult + " last run: " + $info.LastRunTime)
+            throw 'setup_user nao terminou (user_ready.txt ausente)'
+          }
+
+      - name: Verificacoes
         shell: powershell
         run: |
           $ok = $true
-          if (-not (Test-Path 'C:\flycode\stage\Default Project\RuneMobile\pc\flycode_service.py')) { Write-Host 'FALTA flycode_service.py no stage'; $ok = $false }
-          if (-not (Test-Path 'C:\flycode\stage\config\opencode\service.json')) { Write-Host 'FALTA config opencode'; $ok = $false }
-          if (-not (Test-Path 'C:\flycode\stage\share\opencode')) { Write-Host 'FALTA share opencode'; $ok = $false }
-          if (-not (Test-Path 'C:\flycode\setup_user.ps1')) { Write-Host 'FALTA setup_user.ps1'; $ok = $false }
-          if (-not (Test-Path 'C:\persist\Rinzler021\.git')) { Write-Host 'FALTA clone privado'; $ok = $false }
-          $t = Get-ScheduledTask -TaskName 'FlycodeFirstLogon' -ErrorAction SilentlyContinue
-          if (-not $t) { Write-Host 'FALTA task FlycodeFirstLogon'; $ok = $false } else { Write-Host ('task principal: ' + $t.Principal.UserId + ' logon=' + $t.Principal.LogonType) }
-          $ts = Get-Content 'C:\persist\Rinzler021\state\current.txt' -Raw -ErrorAction SilentlyContinue
-          Write-Host '--- current.txt (repo privado) ---'
-          if ($ts) { ($ts -split "`n" | Where-Object { $_ -notmatch '^password:' }) -join "`n" } else { Write-Host 'current.txt ausente neste repo' }
-          Write-Host '--- git remote config ---'
-          git -C 'C:\persist\Rinzler021' remote -v
-          if (-not $ok) { throw 'verificacoes extras falharam' }
+          function Need([string]$Label, [string]$Path) {
+            if (Test-Path -LiteralPath $Path) {
+              $it = Get-Item -LiteralPath $Path
+              $sz = if ($it.PSIsContainer) { 0 } else { $it.Length }
+              Write-Host ("OK   {0}: {1} ({2} bytes)" -f $Label, $Path, $sz)
+            } else { Write-Host ("FALTA {0}: {1}" -f $Label, $Path); $script:ok = $false }
+          }
+          $u = 'C:\Users\Skyro'
+          Need 'workspace flycode' "$u\Documents\Default Project\RuneMobile\pc\flycode_service.py"
+          Need 'config opencode' "$u\.config\opencode\service.json"
+          Need 'opencode db' "$u\.local\share\opencode\opencode.db"
+          Need 'chrome profile' "$u\AppData\Local\Google\Chrome\User Data\Default\Preferences"
+          Need 'discord profile' "$u\AppData\Roaming\discord\Local Storage\leveldb"
+          Need 'rune db' "$u\AppData\Roaming\rune-opencode\opencode.sqlite"
+          Need 'rune stable db' "$u\AppData\Roaming\rune-opencode.stable\opencode.sqlite"
+          Need 'rune tokens' "$u\AppData\Roaming\rune-opencode\infinite-tokens.json"
+          Need 'opencode desktop app' "$u\AppData\Local\Programs\ai.opencode.desktop\opencode-desktop.exe"
+          Need 'rune app' "$u\AppData\Local\Programs\OpenCode Infinite Rune\opencode-desktop.exe"
+          Need 'discord app' "$u\AppData\Local\Discord\Update.exe"
+          Need 'warp config' 'C:\ProgramData\Cloudflare\warp.db'
+          $cli1 = Get-ChildItem "$u\AppData\Roaming\rune-opencode\cli" -Recurse -Filter 'opencode-cli.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          $cli2 = Get-ChildItem "$u\AppData\Roaming\rune-opencode.stable\cli" -Recurse -Filter 'opencode-cli.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($cli1) { Write-Host ("OK   rune cli: " + $cli1.FullName + " (" + $cli1.Length + ")") } else { Write-Host 'FALTA rune cli'; $ok = $false }
+          if ($cli2) { Write-Host ("OK   rune stable cli: " + $cli2.FullName + " (" + $cli2.Length + ")") } else { Write-Host 'FALTA rune stable cli'; $ok = $false }
+          $warp = Get-Service -Name CloudflareWARP -ErrorAction SilentlyContinue
+          if ($warp) { Write-Host ("OK   warp service: " + $warp.Status) } else { Write-Host 'FALTA warp service'; $ok = $false }
+          foreach ($tn in 'FlycodeServices','FlycodeWatchdog') {
+            $task = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+            if ($task) { Write-Host ("OK   task " + $tn + ": " + $task.State + " user=" + $task.Principal.UserId) } else { Write-Host ("FALTA task " + $tn); $ok = $false }
+          }
+          foreach ($port in 8778, 8777) {
+            $c = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($c) { Write-Host ("OK   porta " + $port + " LISTEN pid=" + $c.OwningProcess) } else { Write-Host ("AVISO porta " + $port + " fechada (pode ser esperado sem sessao interativa)"); }
+          }
+          $txt = Get-Content 'C:\persist\Rinzler021\state\current.txt' -Raw -ErrorAction SilentlyContinue
+          if ($txt) { Write-Host '--- current.txt (repo privado, sem senha) ---'; ($txt -split "`n" | Where-Object { $_ -notmatch '^password:' }) -join "`n" }
+          if (-not $ok) { throw 'verificacoes falharam' }
           Write-Host 'SELFTEST ALL OK'

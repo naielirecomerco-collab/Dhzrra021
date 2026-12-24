@@ -43,6 +43,39 @@ function Invoke-Robocopy([string]$Src, [string]$Dst, [string[]]$ExcludeDirs = @(
     & robocopy @a | Out-Null
 }
 
+# O state do Tailscale no Windows guarda o perfil ativo por SID do usuario local
+# (_current/<SID>) e o dono do perfil em _profiles[].LocalUserID. O SID muda a
+# cada VM nova, entao reescrevemos esses ponteiros para o runneradmin atual antes
+# de subir o servico; a identidade (machinekey + node key + NodeID) fica igual.
+function Update-TailscaleState([string]$Path, [string]$NewSid) {
+    $raw = [System.IO.File]::ReadAllText($Path)
+    $j = $raw | ConvertFrom-Json
+    $props = [ordered]@{}
+    foreach ($p in $j.PSObject.Properties) { $props[$p.Name] = $p.Value }
+
+    $profilesRaw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$props['_profiles']))
+    $profiles = $profilesRaw | ConvertFrom-Json
+    $profileKey = $null
+    foreach ($pp in $profiles.PSObject.Properties) {
+        if (-not $profileKey) { $profileKey = [string]$pp.Value.Key }
+        $pp.Value | Add-Member -NotePropertyName LocalUserID -NotePropertyValue $NewSid -Force
+    }
+    if (-not $profileKey) { throw 'perfil Tailscale nao encontrado em _profiles' }
+    $profilesJson = $profiles | ConvertTo-Json -Depth 12 -Compress
+    $props['_profiles'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($profilesJson))
+
+    foreach ($k in @($props.Keys)) {
+        if ($k -like '_current/*' -or $k -eq 'server-mode-start-key' -or $k -eq '_current-profile') { $props.Remove($k) }
+    }
+    $b64Key = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($profileKey))
+    $props["_current/$NewSid"] = $b64Key
+    $props['server-mode-start-key'] = $b64Key
+
+    $out = $props | ConvertTo-Json -Depth 12
+    [System.IO.File]::WriteAllText($Path, $out, (New-Object System.Text.UTF8Encoding($false)))
+    return $profileKey
+}
+
 $Pat = $env:GH_PAT
 $RdpPassword = $env:RDP_PASSWORD
 $TsAuthKey = '' + $env:TS_AUTH_KEY
@@ -78,7 +111,12 @@ try {
     Set-ItemProperty -Path $tcpPath -Name 'SecurityLayer' -Value 0 -Force
     netsh advfirewall firewall delete rule name="RDP-Tailscale" 2>$null | Out-Null
     netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389 | Out-Null
+    netsh advfirewall firewall delete rule name="Flycode-PC-8778" 2>$null | Out-Null
+    netsh advfirewall firewall add rule name="Flycode-PC-8778" dir=in action=allow protocol=TCP localport=8778 | Out-Null
     if (Get-Service -Name TermService -ErrorAction SilentlyContinue) { Restart-Service -Name TermService -Force }
+    & powercfg /change standby-timeout-ac 0 2>$null | Out-Null
+    & powercfg /change hibernate-timeout-ac 0 2>$null | Out-Null
+    & powercfg /change monitor-timeout-ac 0 2>$null | Out-Null
     Log 'RDP configurado'
 } catch { Log "ERRO RDP: $_" }
 
@@ -105,20 +143,62 @@ if ($boolPriv) {
         Invoke-Robocopy -Src (Join-Path $WorkRoot 'work\Default Project') -Dst (Join-Path $StageRoot 'Default Project')
         Invoke-Robocopy -Src (Join-Path $WorkRoot 'state\opencode\config') -Dst (Join-Path $StageRoot 'config\opencode')
         Invoke-Robocopy -Src (Join-Path $WorkRoot 'state\opencode\share') -Dst (Join-Path $StageRoot 'share\opencode')
+        if (Test-Path (Join-Path $WorkRoot 'state\userdata')) {
+            Invoke-Robocopy -Src (Join-Path $WorkRoot 'state\userdata') -Dst (Join-Path $StageRoot 'userdata')
+            Log 'userdata restaurado p/ stage'
+        }
         if (Test-Path (Join-Path $WorkRoot 'state\gitconfig')) { Copy-Item (Join-Path $WorkRoot 'state\gitconfig') (Join-Path $StageRoot 'gitconfig') -Force }
         Log 'stage restaurado'
     } catch { Log "ERRO stage: $_" }
 }
 
-# tentativa de baixar o snapshot mais novo do banco de sessoes (release state-db)
+# perfis de apps (Chrome, Discord, Rune, OpenCode, WARP) -> release persist-userdata
 try {
     $gh = (Get-Command gh.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if ($gh -and $Pat) {
         $env:GH_TOKEN = $Pat
+        $zipDir = Join-Path $FlyRoot 'userdata_dl'
+        if (Test-Path $zipDir) { Remove-Item -Recurse -Force -LiteralPath $zipDir -ErrorAction SilentlyContinue }
+        New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
+        & $gh release download 'persist-userdata' -R "$Owner/$PrivRepo" -p 'userdata.zip' -D $zipDir --clobber 2>$null | Out-Null
+        $zip = Join-Path $zipDir 'userdata.zip'
+        if (Test-Path -LiteralPath $zip) {
+            $ud = Join-Path $StageRoot 'userdata'
+            if (Test-Path -LiteralPath $ud) { Remove-Item -Recurse -Force -LiteralPath $ud -ErrorAction SilentlyContinue }
+            Expand-Archive -Path $zip -DestinationPath $ud -Force
+            Log 'userdata (apps) restaurado p/ stage'
+        } else { Log 'userdata.zip ausente na release persist-userdata' }
+    }
+} catch { Log "ERRO userdata: $_" }
+
+# tentativa de baixar os snapshots mais novos dos bancos de sessoes (release state-db)
+try {
+    $gh = (Get-Command gh.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    if ($gh -and $Pat) {
+        $env:GH_TOKEN = $Pat
+        $dbDl = Join-Path $FlyRoot 'db_snapshot'
+        if (Test-Path $dbDl) { Remove-Item -Recurse -Force -LiteralPath $dbDl -ErrorAction SilentlyContinue }
+        New-Item -ItemType Directory -Force -Path $dbDl | Out-Null
+        & $gh release download 'state-db' -R "$Owner/$PrivRepo" -D $dbDl --clobber 2>$null | Out-Null
         $dbDst = Join-Path $StageRoot 'share\opencode'
         New-Item -ItemType Directory -Force -Path $dbDst | Out-Null
-        & $gh release download 'state-db' -R "$Owner/$PrivRepo" -p 'opencode.db' -D $dbDst --clobber 2>$null | Out-Null
-        if (Test-Path (Join-Path $dbDst 'opencode.db')) { Log 'banco de sessoes baixado da release state-db' }
+        if (Test-Path -LiteralPath (Join-Path $dbDl 'opencode.db')) {
+            Copy-Item -LiteralPath (Join-Path $dbDl 'opencode.db') -Destination (Join-Path $dbDst 'opencode.db') -Force
+            Log 'banco OpenCode baixado da release state-db'
+        }
+        $runeMap = @{
+            'rune-opencode.sqlite'        = 'rune-opencode'
+            'rune-opencode.stable.sqlite' = 'rune-opencode.stable'
+        }
+        foreach ($asset in $runeMap.Keys) {
+            $srcDb = Join-Path $dbDl $asset
+            if (Test-Path -LiteralPath $srcDb) {
+                $dstDir = Join-Path $StageRoot ('userdata\Rune\' + $runeMap[$asset])
+                New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+                Copy-Item -LiteralPath $srcDb -Destination (Join-Path $dstDir 'opencode.sqlite') -Force
+                Log "banco Rune baixado: $asset"
+            }
+        }
     }
 } catch { Log "ERRO db snapshot: $_" }
 
@@ -133,6 +213,23 @@ try {
         Log ("instaladores: " + ((Get-ChildItem $instDir -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ', '))
     }
 } catch { Log "ERRO baixar instaladores: $_" }
+
+# ------------------------------------------------------------------ 5b. WARP (MSI machine-wide + config restaurada)
+try {
+    $warpMsi = Get-ChildItem (Join-Path $FlyRoot 'installers') -Filter 'Cloudflare_WARP*.msi' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($warpMsi) {
+        if (-not (Get-Service -Name CloudflareWARP -ErrorAction SilentlyContinue)) {
+            Start-Process msiexec.exe -ArgumentList '/i', "`"$($warpMsi.FullName)`"", '/quiet', '/norestart' -Wait
+            Log 'Cloudflare WARP instalado'
+        }
+        if (Test-Path (Join-Path $StageRoot 'userdata\Cloudflare')) {
+            New-Item -ItemType Directory -Force -Path 'C:\ProgramData\Cloudflare' | Out-Null
+            Invoke-Robocopy -Src (Join-Path $StageRoot 'userdata\Cloudflare') -Dst 'C:\ProgramData\Cloudflare'
+            Log 'config Cloudflare WARP restaurada'
+        }
+        if (Get-Service -Name CloudflareWARP -ErrorAction SilentlyContinue) { Start-Service -Name CloudflareWARP -ErrorAction SilentlyContinue }
+    } else { Log 'WARP MSI ausente no release persist-assets' }
+} catch { Log "ERRO WARP: $_" }
 
 # ------------------------------------------------------------------ 6. Tailscale (restaura identidade)
 $tsIp = ''
@@ -152,6 +249,9 @@ try {
     if (Test-Path -LiteralPath $stagedState) {
         New-Item -ItemType Directory -Force -Path 'C:\ProgramData\Tailscale' | Out-Null
         Copy-Item -LiteralPath $stagedState -Destination $TsStateFile -Force
+        $curSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $profileKey = Update-TailscaleState -Path $TsStateFile -NewSid $curSid
+        Log "state Tailscale reescrito para SID $curSid (perfil $profileKey)"
         if (Test-Path (Join-Path $WorkRoot 'state\tailscale\files')) {
             Invoke-Robocopy -Src (Join-Path $WorkRoot 'state\tailscale\files') -Dst 'C:\ProgramData\Tailscale\files'
         }
@@ -207,7 +307,23 @@ if ($SelfTest) {
     $wkCount = if (Test-Path (Join-Path $StageRoot 'Default Project')) { (Get-ChildItem -LiteralPath (Join-Path $StageRoot 'Default Project') -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count } else { 0 }
     $tk = Get-ScheduledTask -TaskName 'FlycodeFirstLogon' -ErrorAction SilentlyContinue
     $tsStateOk = Test-Path (Join-Path $WorkRoot 'state\tailscale\server-state.conf')
+    $tsRewrite = 'skip'
+    if ($tsStateOk) {
+        try {
+            $tmpState = Join-Path $FlyRoot 'ts-selftest.conf'
+            Copy-Item (Join-Path $WorkRoot 'state\tailscale\server-state.conf') $tmpState -Force
+            $curSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            $pk = Update-TailscaleState -Path $tmpState -NewSid $curSid
+            $jj = Get-Content -LiteralPath $tmpState -Raw | ConvertFrom-Json
+            $curDec = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$jj."_current/$curSid"))
+            $startDec = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$jj.'server-mode-start-key'))
+            $profDec = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$jj._profiles)) | ConvertFrom-Json
+            $owner = [string](($profDec.PSObject.Properties | Select-Object -First 1).Value.LocalUserID)
+            $tsRewrite = "profile=$pk current=$curDec start=$startDec owner=$owner sid=$curSid"
+        } catch { $tsRewrite = "erro: $_" }
+    }
     Log "SELFTEST RESULT: user=$($u.Name) stageFiles=$stCount workFiles=$wkCount task=$($tk.TaskName) tailscaleStateInRepo=$tsStateOk rdpReg=$((Get-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server').fDenyTSConnections)"
+    Log "SELFTEST TSSTATE: $tsRewrite"
     exit 0
 }
 if ($boolPriv) {

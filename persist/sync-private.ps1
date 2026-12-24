@@ -1,9 +1,10 @@
 #requires -Version 5.1
 <#
   sync-private.ps1 - espelha o trabalho real (C:\Users\Skyro\Documents\Default Project),
-  o estado do Tailscale, config do OpenCode e o banco de sessoes para o repositorio
-  PRIVADO Rinzler021. Roda em loop no runner (runneradmin) e tambem pode ser chamado
-  com -Once.
+  o estado do Tailscale, config do OpenCode e de tempos em tempos os bancos de sessoes
+  e os dados de apps (Chrome, Discord, Rune, OpenCode, WARP) para o repositorio
+  PRIVADO Rinzler021 / releases dele. Roda em loop no runner (runneradmin) e tambem
+  pode ser chamado com -Once.
 #>
 param(
     [int]$IntervalSeconds = 300,
@@ -18,6 +19,7 @@ param(
 $ErrorActionPreference = 'Continue'
 $Owner = 'naielirecomerco-collab'
 $PrivRepo = 'Rinzler021'
+$Skyro = 'C:\Users\Skyro'
 
 function Log([string]$m) {
     $line = '{0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m
@@ -25,14 +27,14 @@ function Log([string]$m) {
     Write-Output $line
 }
 
-function Invoke-Robocopy([string]$Src, [string]$Dst, [string[]]$ExcludeDirs = @(), [string[]]$ExcludeFiles = @(), [switch]$Mirror) {
+function Invoke-Robocopy([string]$Src, [string]$Dst, [string[]]$ExcludeDirs = @(), [string[]]$ExcludeFiles = @(), [switch]$Mirror, [int]$Retries = 1) {
     if (-not (Test-Path -LiteralPath $Src)) { return }
     New-Item -ItemType Directory -Force -Path $Dst | Out-Null
-    $args = @($Src, $Dst, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1', '/MT:8')
-    if ($Mirror) { $args += '/MIR' }
-    if ($ExcludeDirs.Count) { $args += '/XD'; $args += $ExcludeDirs }
-    if ($ExcludeFiles.Count) { $args += '/XF'; $args += $ExcludeFiles }
-    & robocopy @args | Out-Null
+    $rcArgs = @($Src, $Dst, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', "/R:$Retries", "/W:$Retries", '/MT:8')
+    if ($Mirror) { $rcArgs += '/MIR' }
+    if ($ExcludeDirs.Count) { $rcArgs += '/XD'; $rcArgs += $ExcludeDirs }
+    if ($ExcludeFiles.Count) { $rcArgs += '/XF'; $rcArgs += $ExcludeFiles }
+    & robocopy @rcArgs | Out-Null
     # robocopy: 0-7 = sucesso
 }
 
@@ -41,6 +43,22 @@ function Get-Pat {
     $f = 'C:\flycode\gh_pat.txt'
     if (Test-Path $f) { return (Get-Content $f -Raw).Trim() }
     return ''
+}
+
+function Get-Gh {
+    $c = Get-Command gh.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { return $c.Source }
+    $p = 'C:\Program Files\GitHub CLI\gh.exe'
+    if (Test-Path $p) { return $p }
+    return $null
+}
+
+function Get-Python {
+    $c = Get-Command python.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { return $c.Source }
+    $p = 'C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe'
+    if (Test-Path $p) { return $p }
+    return $null
 }
 
 function Set-GitAuth([string]$Repo) {
@@ -54,33 +72,160 @@ function Set-GitAuth([string]$Repo) {
 
 function Copy-SqliteBackup([string]$SrcDb, [string]$DstDb) {
     if (-not (Test-Path -LiteralPath $SrcDb)) { return $false }
-    $py = (Get-Command python.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    $py = Get-Python
     if (-not $py) { return $false }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DstDb) | Out-Null
-    $code = "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()"
+    Remove-Item -LiteralPath $DstDb -Force -ErrorAction SilentlyContinue
+    $code = "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.execute('pragma journal_mode=delete'); d.close(); s.close()"
     & $py -c $code $SrcDb $DstDb 2>$null
-    return (Test-Path -LiteralPath $DstDb)
+    return (Test-Path -LiteralPath $DstDb) -and ((Get-Item -LiteralPath $DstDb).Length -gt 0)
 }
 
-function Publish-DbSnapshot([string]$Unused = '') {
+# Copia main+wal+shm de um SQLite vivo para um dir temporario e gera um backup
+# compacto/consistente (o app pode estar rodando e segurando lock).
+function Backup-LiveSqlite([string]$SrcDir, [string]$DstDb, [string]$DbName = 'opencode.sqlite') {
+    $py = Get-Python
+    if (-not $py) { return $false }
+    $src = Join-Path $SrcDir $DbName
+    if (-not (Test-Path -LiteralPath $src)) { return $false }
+    $stg = Join-Path 'C:\flycode\db_stage' ('live_' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $stg | Out-Null
+    try {
+        foreach ($suf in @('', '-wal', '-shm')) {
+            $s = "$src$suf"
+            if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination (Join-Path $stg ($DbName + $suf)) -Force -ErrorAction SilentlyContinue }
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $stg $DbName))) { return $false }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DstDb) | Out-Null
+        Remove-Item -LiteralPath $DstDb -Force -ErrorAction SilentlyContinue
+        $code = "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.execute('pragma journal_mode=delete'); d.close(); s.close()"
+        & $py -c $code (Join-Path $stg $DbName) $DstDb 2>$null
+        return (Test-Path -LiteralPath $DstDb) -and ((Get-Item -LiteralPath $DstDb).Length -gt 0)
+    } catch {
+        return $false
+    } finally {
+        Remove-Item -LiteralPath $stg -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Ensure-Release([string]$gh, [string]$Tag, [string]$Title, [string]$Notes) {
+    & $gh release view $Tag -R "$Owner/$PrivRepo" 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        & $gh release create $Tag -R "$Owner/$PrivRepo" -t $Title -n $Notes 2>$null | Out-Null
+        Start-Sleep -Seconds 2
+    }
+}
+
+function Publish-DbSnapshot {
     $pat = Get-Pat
     if (-not $pat) { return }
-    $gh = (Get-Command gh.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    $gh = Get-Gh
     if (-not $gh) { return }
     $env:GH_TOKEN = $pat
     $dbDir = 'C:\flycode\db_stage'
     New-Item -ItemType Directory -Force -Path $dbDir | Out-Null
-    $tmpDb = Join-Path $dbDir 'opencode.db'
-    Remove-Item -Force $tmpDb -ErrorAction SilentlyContinue
-    if (-not (Copy-SqliteBackup 'C:\Users\Skyro\.local\share\opencode\opencode.db' $tmpDb)) { return }
-    & $gh release view 'state-db' -R "$Owner/$PrivRepo" 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        & $gh release create 'state-db' -R "$Owner/$PrivRepo" -t 'state-db' -n 'Rolling session DB snapshot' 2>$null | Out-Null
-        Start-Sleep -Seconds 2
+    Ensure-Release $gh 'state-db' 'state-db' 'Rolling session DB snapshots'
+
+    $files = @()
+    # OpenCode CLI/desktop principal
+    $dstOc = Join-Path $dbDir 'opencode.db'
+    $liveOc = Join-Path $Skyro '.local\share\opencode\opencode.db'
+    if (Test-Path -LiteralPath $liveOc) {
+        $stgOc = Join-Path $dbDir 'oc_live'
+        Remove-Item -LiteralPath $stgOc -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path $stgOc | Out-Null
+        foreach ($suf in @('', '-wal', '-shm')) {
+            $s = "$liveOc$suf"
+            if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination (Join-Path $stgOc ('opencode.db' + $suf)) -Force -ErrorAction SilentlyContinue }
+        }
+        if (Copy-SqliteBackup (Join-Path $stgOc 'opencode.db') $dstOc) { $files += $dstOc }
+        Remove-Item -LiteralPath $stgOc -Recurse -Force -ErrorAction SilentlyContinue
     }
-    & $gh release upload 'state-db' $tmpDb -R "$Owner/$PrivRepo" --clobber 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) { Log 'db snapshot uploaded (state-db/opencode.db)' }
-    Remove-Item -Force $tmpDb -ErrorAction SilentlyContinue
+    # Rune OpenCode (instavel / dev e stable)
+    $dstRune = Join-Path $dbDir 'rune-opencode.sqlite'
+    if (Backup-LiveSqlite (Join-Path $Skyro 'AppData\Roaming\rune-opencode') $dstRune 'opencode.sqlite') { $files += $dstRune }
+    $dstStable = Join-Path $dbDir 'rune-opencode.stable.sqlite'
+    if (Backup-LiveSqlite (Join-Path $Skyro 'AppData\Roaming\rune-opencode.stable') $dstStable 'opencode.sqlite') { $files += $dstStable }
+
+    if ($files.Count -gt 0) {
+        & $gh release upload 'state-db' @files -R "$Owner/$PrivRepo" --clobber 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { Log ("db snapshot uploaded: " + (($files | ForEach-Object { Split-Path $_ -Leaf }) -join ', ')) }
+        else { Log 'db snapshot upload falhou' }
+    } else {
+        Log 'nenhum db snapshot gerado'
+    }
+}
+
+function Publish-UserDataZip {
+    $pat = Get-Pat
+    if (-not $pat) { return }
+    $gh = Get-Gh
+    if (-not $gh) { return }
+    $env:GH_TOKEN = $pat
+    $stage = 'C:\flycode\userdata_stage'
+    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+    # Chrome (perfil essencial, sem caches)
+    $chromeEx = @('Cache','Code Cache','Service Worker','GPUCache','DawnGraphiteCache','DawnWebGPUCache','Shared Dictionary','Crashpad','ShaderCache','GrShaderCache','optimization_guide_model_store','component_crx_cache','WasmTtsEngine','Safe Browsing','CertificateRevocation','OnDeviceHeadSuggestModel','segmentation_platform','ActorSafetyLists','hyphen-data','ZxcvbnData','OptimizationHints','Subresource Filter','PKIMetadata','Crowd Deny','SafetyTips','OptimizationGuideModelsManifest','VariationsSeedV2','RecoveryImproved','Variations','GPUPersistentCache','WidevineCdm','MEIPreload')
+    Invoke-Robocopy -Src (Join-Path $Skyro 'AppData\Local\Google\Chrome\User Data') -Dst (Join-Path $stage 'Chrome\User Data') -ExcludeDirs $chromeEx -ExcludeFiles @('lockfile','Singleton*','*.tmp') -Mirror -Retries 0
+
+    # Discord roaming (login/preferencias, sem caches)
+    $discEx = @('Cache','Code Cache','GPUCache','ShaderCache','GrShaderCache','DawnGraphiteCache','DawnWebGPUCache','Dictionaries','Crashpad','logs','sentry','blob_storage','GPUPersistentCache','CacheStorage')
+    Invoke-Robocopy -Src (Join-Path $Skyro 'AppData\Roaming\discord') -Dst (Join-Path $stage 'Discord') -ExcludeDirs $discEx -ExcludeFiles @('lockfile') -Mirror -Retries 0
+
+    # Rune/OpenCode: JSONs pequenos e stage-cache do CLI (o binario do CLI e recopiado do Program Files no boot)
+    foreach ($name in @('rune-opencode','rune-opencode.stable')) {
+        $src = Join-Path $Skyro "AppData\Roaming\$name"
+        $dst = Join-Path $stage "Rune\$name"
+        New-Item -ItemType Directory -Force -Path $dst | Out-Null
+        foreach ($f in @('infinite-tokens.json','infinite.json','last-exit.bin','renderer-boot','opencode.sqlite-boot')) {
+            $p = Join-Path $src $f
+            if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $dst $f) -Force -ErrorAction SilentlyContinue }
+        }
+        $sc = Join-Path $src 'cli\stage-cache.json'
+        if (Test-Path -LiteralPath $sc) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $dst 'cli') | Out-Null
+            Copy-Item -LiteralPath $sc -Destination (Join-Path $dst 'cli\stage-cache.json') -Force -ErrorAction SilentlyContinue
+        }
+        $hist = Join-Path $src 'browser\history.sqlite'
+        if (Test-Path -LiteralPath $hist) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $dst 'browser') | Out-Null
+            Copy-Item -LiteralPath $hist -Destination (Join-Path $dst 'browser\history.sqlite') -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # OpenCode desktop browser profile
+    $ocEx = @('Cache','Code Cache','GPUCache','DawnGraphiteCache','DawnWebGPUCache','Crashpad','ShaderCache','GrShaderCache','CacheStorage')
+    Invoke-Robocopy -Src (Join-Path $Skyro 'AppData\Local\co.anomaly.opencode\browser-profile-c2fce166') -Dst (Join-Path $stage 'OpenCodeDesktop\browser-profile-c2fce166') -ExcludeDirs $ocEx -ExcludeFiles @('lockfile') -Mirror -Retries 0
+
+    # Cloudflare WARP config/registro
+    $cfDst = Join-Path $stage 'Cloudflare'
+    New-Item -ItemType Directory -Force -Path $cfDst | Out-Null
+    foreach ($f in @('conf.json','settings.json','consumer-settings.json','final-overrides-settings.json','warp.db')) {
+        $p = Join-Path 'C:\ProgramData\Cloudflare' $f
+        if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $cfDst $f) -Force -ErrorAction SilentlyContinue }
+    }
+
+    # Atalhos da Area de Trabalho
+    Invoke-Robocopy -Src (Join-Path $Skyro 'Desktop') -Dst (Join-Path $stage 'Desktop') -Retries 0
+
+    $dbDir = 'C:\flycode\db_stage'
+    New-Item -ItemType Directory -Force -Path $dbDir | Out-Null
+    $zip = Join-Path $dbDir 'userdata.zip'
+    Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+    try {
+        Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal -Force
+    } catch {
+        Log ("userdata zip erro: " + $_.Exception.Message)
+        return
+    }
+    if (-not (Test-Path -LiteralPath $zip)) { return }
+    Ensure-Release $gh 'persist-userdata' 'persist-userdata' 'Perfis de apps (Chrome, Discord, Rune, OpenCode, WARP)'
+    & $gh release upload 'persist-userdata' $zip -R "$Owner/$PrivRepo" --clobber 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { Log ("userdata.zip uploaded ({0:N1} MB)" -f ((Get-Item $zip).Length / 1MB)) }
+    else { Log 'userdata.zip upload falhou' }
+    Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
 }
 
 function Sync-Once([switch]$DoDb) {
@@ -143,9 +288,14 @@ function Sync-Once([switch]$DoDb) {
                 Start-Sleep -Seconds 5
             }
         }
+    } else {
+        Log 'git sem mudancas'
     }
 
-    if ($DoDb) { Publish-DbSnapshot 'state-db' }
+    if ($DoDb) {
+        Publish-DbSnapshot
+        Publish-UserDataZip
+    }
 }
 
 if (-not (Test-Path 'C:\flycode')) { New-Item -ItemType Directory -Force -Path 'C:\flycode' | Out-Null }

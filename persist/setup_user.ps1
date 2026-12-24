@@ -1,8 +1,8 @@
 #requires -Version 5.1
 <#
   setup_user.ps1 - roda como Skyro no primeiro logon (tarefa FlycodeFirstLogon).
-  Materializa o perfil (workspace, config OpenCode, app, sessoes), configura gh,
-  instala os instaladores em background e sobe os servicos do Flycode.
+  Materializa o perfil (workspace, config OpenCode, apps, sessoes, perfis), configura gh,
+  instala OpenCode/Rune/Discord silenciosamente e sobe os servicos do Flycode.
 #>
 $ErrorActionPreference = 'Continue'
 $FlyRoot = 'C:\flycode'
@@ -24,13 +24,66 @@ function Invoke-Robocopy([string]$Src, [string]$Dst, [string[]]$ExcludeDirs = @(
     & robocopy @a | Out-Null
 }
 
+function Install-Wait([string]$File, [string]$Arguments, [string]$CheckPath, [int]$TimeoutSec = 240) {
+    try {
+        Log ("executando " + (Split-Path $File -Leaf) + " $Arguments")
+        $p = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -WindowStyle Hidden
+        $exited = $p.WaitForExit($TimeoutSec * 1000)
+        if (-not $exited) {
+            Log ("timeout $TimeoutSec s; encerrando " + (Split-Path $File -Leaf))
+            try { $p.Kill() } catch {}
+        } else {
+            Log ("exit code " + $p.ExitCode + " " + (Split-Path $File -Leaf))
+        }
+    } catch { Log ("ERR install " + (Split-Path $File -Leaf) + ": " + $_.Exception.Message) }
+    for ($i = 0; $i -lt 30; $i++) {
+        if ($CheckPath -and (Test-Path -LiteralPath $CheckPath)) { Log ("ok: " + $CheckPath); return $true }
+        Start-Sleep -Seconds 1
+    }
+    Log ("NAO encontrado apos instalar: " + $CheckPath)
+    return $false
+}
+
+function Restore-RuneCli([string]$AppDir, [string]$RoamDir) {
+    try {
+        $cliExe = Join-Path $AppDir 'opencode-cli.exe'
+        if (-not (Test-Path -LiteralPath $cliExe)) { return }
+        $ver = ''
+        $vf = Join-Path $AppDir 'opencode-cli.version'
+        if (Test-Path -LiteralPath $vf) { $ver = (Get-Content -LiteralPath $vf -Raw).Trim() }
+        $fp = ''
+        $sc = Join-Path $RoamDir 'cli\stage-cache.json'
+        if (Test-Path -LiteralPath $sc) {
+            try { $fp = [string]((Get-Content -LiteralPath $sc -Raw) | ConvertFrom-Json).fingerprint } catch {}
+        }
+        if ($ver -and $fp) {
+            $dstDir = Join-Path $RoamDir "cli\$ver-x64-$fp"
+            New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+            $dst = Join-Path $dstDir 'opencode-cli.exe'
+            if (-not (Test-Path -LiteralPath $dst)) { Copy-Item -LiteralPath $cliExe -Destination $dst -Force }
+            Log ("CLI restaurado: " + $dst)
+        } else {
+            Log ("Rune CLI: versao/fingerprint ausente (ver=$ver fp=$fp) em $RoamDir")
+        }
+    } catch { Log ("ERR restore cli: " + $_.Exception.Message) }
+}
+
 Log "setup_user start (user=$env:USERNAME home=$env:USERPROFILE)"
 $home2 = $env:USERPROFILE
 if ($env:USERNAME -ne 'Skyro' -and $home2 -notmatch 'Skyro') {
     Log "usuario inesperado: $env:USERNAME - abortando"
     exit 0
 }
-Start-Sleep -Seconds 3
+if (Test-Path -LiteralPath $ReadyFile) {
+    Log 'user_ready.txt ja existe; setup ja foi executado nesta maquina'
+    exit 0
+}
+Start-Sleep -Seconds 2
+
+# 0. PATH do python (scripts do Flycode usam pythonw)
+foreach ($pyDir in @('C:\hostedtoolcache\windows\Python\3.12.10\x64')) {
+    if ((Test-Path -LiteralPath (Join-Path $pyDir 'pythonw.exe')) -and ($env:Path -notlike "*$pyDir*")) { $env:Path = "$pyDir;$env:Path" }
+}
 
 # 1. workspace
 $workDst = Join-Path $home2 'Documents\Default Project'
@@ -53,29 +106,63 @@ Log 'configs restauradas'
 $dl = Join-Path $home2 'Downloads'
 New-Item -ItemType Directory -Force -Path $dl | Out-Null
 $instSrc = Join-Path $FlyRoot 'installers'
-if (Test-Path $instSrc) {
+if (Test-Path -LiteralPath $instSrc) {
     Invoke-Robocopy -Src $instSrc -Dst $dl
-    $dlFiles = Get-ChildItem $instSrc -File -ErrorAction SilentlyContinue
+    $dlFiles = Get-ChildItem -LiteralPath $instSrc -File -ErrorAction SilentlyContinue
     Log ("instaladores disponiveis: " + (($dlFiles | Select-Object -ExpandProperty Name) -join ', '))
+
+    $ocExe = Join-Path $home2 'AppData\Local\Programs\ai.opencode.desktop\opencode-desktop.exe'
+    $runeExe = Join-Path $home2 'AppData\Local\Programs\OpenCode Infinite Rune\opencode-desktop.exe'
+    $discUpdater = Join-Path $home2 'AppData\Local\Discord\Update.exe'
+
     foreach ($f in $dlFiles) {
         $n = $f.Name.ToLower()
-        if ($n -like '*opencode-desktop*') {
-            $exe = Join-Path $env:LOCALAPPDATA 'Programs\ai.opencode.desktop\opencode-desktop.exe'
-            if (-not (Test-Path $exe)) {
-                Log "instalando OpenCode desktop (silent)"
-                try { Start-Process -FilePath $f.FullName -ArgumentList '/S' -WindowStyle Hidden } catch { Log "ERR install opencode: $_" }
-            }
-        } elseif ($n -like '*opencode-infinite-rune*' -or $n -like '*rune-setup*') {
-            $dir = Join-Path $env:LOCALAPPDATA 'Programs\OpenCode Infinite Rune'
-            if (-not (Test-Path $dir)) {
-                Log "instalando OpenCode Infinite Rune (silent)"
-                try { Start-Process -FilePath $f.FullName -ArgumentList '/S' -WindowStyle Hidden } catch { Log "ERR install rune: $_" }
-            }
+        if ($n -like '*opencode-desktop*' -and -not (Test-Path -LiteralPath $ocExe)) {
+            Log 'instalando OpenCode desktop (silent)'
+            [void](Install-Wait $f.FullName '--silent' $ocExe 240)
+        } elseif (($n -like '*opencode-infinite-rune*' -or $n -like '*rune-setup*') -and -not (Test-Path -LiteralPath $runeExe)) {
+            Log 'instalando OpenCode Infinite Rune (silent)'
+            [void](Install-Wait $f.FullName '--silent' $runeExe 240)
+        } elseif ($n -like 'discordsetup*' -and -not (Test-Path -LiteralPath $discUpdater)) {
+            Log 'instalando Discord (squirrel)'
+            [void](Install-Wait $f.FullName '-s' $discUpdater 240)
+            Start-Sleep -Seconds 5
+            Get-Process Discord,DiscordSetup -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt (Get-Date).AddMinutes(-10) } | Stop-Process -Force -ErrorAction SilentlyContinue
         }
     }
 }
 
-# 4. gh auth para o Skyro (usa o PAT salvo pelo bootstrap)
+# 4. perfis de apps restaurados (Chrome, Discord, Rune, OpenCode desktop, atalhos)
+$ud = Join-Path $StageRoot 'userdata'
+if (Test-Path -LiteralPath $ud) {
+    if (Test-Path (Join-Path $ud 'Chrome\User Data')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'Chrome\User Data') -Dst (Join-Path $home2 'AppData\Local\Google\Chrome\User Data')
+    }
+    if (Test-Path (Join-Path $ud 'Discord')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'Discord') -Dst (Join-Path $home2 'AppData\Roaming\discord')
+    }
+    if (Test-Path (Join-Path $ud 'Rune\rune-opencode')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'Rune\rune-opencode') -Dst (Join-Path $home2 'AppData\Roaming\rune-opencode')
+    }
+    if (Test-Path (Join-Path $ud 'Rune\rune-opencode.stable')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'Rune\rune-opencode.stable') -Dst (Join-Path $home2 'AppData\Roaming\rune-opencode.stable')
+    }
+    if (Test-Path (Join-Path $ud 'OpenCodeDesktop\browser-profile-c2fce166')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'OpenCodeDesktop\browser-profile-c2fce166') -Dst (Join-Path $home2 'AppData\Local\co.anomaly.opencode\browser-profile-c2fce166')
+    }
+    if (Test-Path (Join-Path $ud 'Desktop')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'Desktop') -Dst (Join-Path $home2 'Desktop')
+    }
+    Log 'perfis de apps restaurados'
+} else {
+    Log 'sem stage\userdata (primeiro boot sem zip de perfis)'
+}
+
+# 4b. CLI do Rune/OpenCode desktop: copia do Program Files para o cache do Roaming
+Restore-RuneCli (Join-Path $home2 'AppData\Local\Programs\OpenCode Infinite Rune') (Join-Path $home2 'AppData\Roaming\rune-opencode')
+Restore-RuneCli (Join-Path $home2 'AppData\Local\Programs\ai.opencode.desktop') (Join-Path $home2 'AppData\Roaming\rune-opencode.stable')
+
+# 5. gh auth para o Skyro (usa o PAT salvo pelo bootstrap)
 try {
     $patFile = Join-Path $FlyRoot 'gh_pat.txt'
     $gh = 'C:\Program Files\GitHub CLI\gh.exe'
@@ -89,7 +176,7 @@ try {
     }
 } catch { Log "ERRO gh auth: $_" }
 
-# 5. servicos Flycode (tasks do usuario + start agora)
+# 6. servicos Flycode (tasks do usuario + start agora)
 try {
     $svc = Join-Path $workDst 'RuneMobile\pc\flycode_service.ps1'
     if (Test-Path $svc) {
@@ -100,7 +187,7 @@ try {
     }
 } catch { Log "ERRO flycode services: $_" }
 
-# 6. keepalive (anti-idle) em background
+# 7. keepalive (anti-idle) em background
 try {
     $ka = Join-Path $workDst 'keepalive.py'
     if (Test-Path $ka) {
@@ -111,7 +198,7 @@ try {
     }
 } catch { Log "ERRO keepalive: $_" }
 
-# 7. backup D:\Flycode
+# 8. backup D:\Flycode
 try {
     if (Test-Path 'D:\') {
         Invoke-Robocopy -Src $workDst -Dst 'D:\Flycode\RuneMobile' -ExcludeDirs @('.gradle', 'build', '__pycache__')
