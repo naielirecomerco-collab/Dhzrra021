@@ -343,11 +343,11 @@ try {
     Log 'tarefa FlycodeFirstLogon registrada'
 } catch { Log "ERRO tarefa logon: $_" }
 
-# ------------------------------------------------------------------ 7b. export automatico do Kali antes do handoff (5h30)
+# ------------------------------------------------------------------ 7b. export automatico do Kali antes do handoff (5h20)
 try {
     Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'persist\export-kali.ps1') -Destination (Join-Path $FlyRoot 'export-kali.ps1') -Force
     if (-not $SelfTest) {
-        $saveAt = (Get-Date).AddMinutes(330)
+        $saveAt = (Get-Date).AddMinutes(320)
         $actK = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\flycode\export-kali.ps1"'
         $trgK = New-ScheduledTaskTrigger -Once -At $saveAt
         $setK = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -MultipleInstances IgnoreNew

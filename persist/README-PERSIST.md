@@ -22,7 +22,7 @@ Resumo do que mantem o PC vivo depois do corte de 6h do runner:
   - instala as extensoes do VS Code e importa o Kali Linux no WSL a partir da release
     `persist-kali` (rootfs com as ferramentas);
   - autentica `gh`, restaura CLI do Rune, sobe os servicos do Flycode e o keepalive.
-- `persist/export-kali.ps1`: agendado para ~5h30 de cada job como Skyro; exporta o
+- `persist/export-kali.ps1`: agendado para ~5h20 de cada job como Skyro; exporta o
   Kali Linux do WSL, comprime e atualiza `kali-rootfs.tar.gz` na release `persist-kali`
   antes do handoff para o proximo runner.
 - `persist/sync-private.ps1` (loop de 5 min no runner):
