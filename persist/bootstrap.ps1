@@ -222,6 +222,7 @@ try {
             Start-Process msiexec.exe -ArgumentList '/i', "`"$($warpMsi.FullName)`"", '/quiet', '/norestart' -Wait
             Log 'Cloudflare WARP instalado'
         }
+        if (Get-Service -Name CloudflareWARP -ErrorAction SilentlyContinue) { Stop-Service -Name CloudflareWARP -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }
         if (Test-Path (Join-Path $StageRoot 'userdata\Cloudflare')) {
             New-Item -ItemType Directory -Force -Path 'C:\ProgramData\Cloudflare' | Out-Null
             Invoke-Robocopy -Src (Join-Path $StageRoot 'userdata\Cloudflare') -Dst 'C:\ProgramData\Cloudflare'
@@ -263,16 +264,25 @@ try {
     Start-Service -Name Tailscale -ErrorAction Stop
     Start-Sleep -Seconds 5
 
-    # sobe com a identidade restaurada (sem authkey) e normaliza o hostname
-    & $TsExe up 2>&1 | Out-File (Join-Path $FlyRoot 'tailscale-up.log') -Encoding utf8
-    & $TsExe set --hostname=flycode-win 2>$null | Out-Null
-    & $TsExe set --auto-update=false 2>$null | Out-Null
-
-    for ($i = 0; $i -lt 18; $i++) {
+    # com server-mode-start-key/_current/<SID> o servico ja sobe conectado; espera o IP
+    for ($i = 0; $i -lt 12; $i++) {
         $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
         if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
         Start-Sleep -Seconds 5
     }
+
+    # se nao subiu sozinho, sobe com a identidade restaurada (sem authkey) e normaliza o hostname
+    if (-not $tsIp) {
+        & $TsExe up '--hostname=flycode-win' 2>&1 | Out-File (Join-Path $FlyRoot 'tailscale-up.log') -Encoding utf8
+        for ($i = 0; $i -lt 18; $i++) {
+            $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
+            if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
+            Start-Sleep -Seconds 5
+        }
+    }
+
+    & $TsExe set --hostname=flycode-win 2>$null | Out-Null
+    & $TsExe set --auto-update=false 2>$null | Out-Null
 
     if (-not $tsIp -and $TsAuthKey) {
         Log 'state nao conectou; tentando authkey do secret'
