@@ -3,12 +3,31 @@ name: RDP
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   secure-rdp:
     runs-on: windows-latest
     timeout-minutes: 3600
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Start autosave
+        shell: powershell
+        run: |
+          $script = Join-Path $env:GITHUB_WORKSPACE 'persist\autosave.ps1'
+          $logDir = Join-Path $env:GITHUB_WORKSPACE 'persist\logs'
+          New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+          Start-Process powershell `
+            -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',$script,'-IntervalSeconds','300' `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput (Join-Path $logDir 'autosave-boot.log') `
+            -RedirectStandardError (Join-Path $logDir 'autosave-boot.err')
+          Write-Host "autosave em background: $script (commit+push a cada 300s)"
+
       - name: Configure RDP
         shell: powershell
         run: |
