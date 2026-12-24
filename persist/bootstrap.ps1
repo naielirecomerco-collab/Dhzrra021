@@ -43,6 +43,27 @@ function Invoke-Robocopy([string]$Src, [string]$Dst, [string[]]$ExcludeDirs = @(
     & robocopy @a | Out-Null
 }
 
+# Roda um executavel externo sem deixar o stderr dele virar excecao (PS 5.1 + EAP Stop).
+function Invoke-NativeQuiet([string]$FilePath, [string[]]$Arguments = @()) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $lines = & $FilePath @Arguments 2>&1 | ForEach-Object { $_.ToString() }
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return [pscustomobject]@{ Code = $code; Lines = @($lines); Output = (@($lines) -join "`n") }
+}
+
+function Get-Ipv4([string]$Lines) {
+    foreach ($line in ($Lines -split "`n")) {
+        $t = $line.Trim()
+        if ($t -match '^\d{1,3}(\.\d{1,3}){3}$') { return $t }
+    }
+    return ''
+}
+
 # O state do Tailscale no Windows guarda o perfil ativo por SID do usuario local
 # (_current/<SID>) e o dono do perfil em _profiles[].LocalUserID. O SID muda a
 # cada VM nova, entao reescrevemos esses ponteiros para o runneradmin atual antes
@@ -120,6 +141,15 @@ try {
     Log 'RDP configurado'
 } catch { Log "ERRO RDP: $_" }
 
+# Desativa App-Bound Encryption (Chrome/Edge) para os cookies/keys ficarem portaveis entre VMs
+try {
+    foreach ($pol in @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'HKLM:\SOFTWARE\Policies\Microsoft\Edge')) {
+        New-Item -Path $pol -Force | Out-Null
+        Set-ItemProperty -Path $pol -Name 'ApplicationBoundEncryptionEnabled' -Value 0 -Type DWord
+    }
+    Log 'politica navegadores (criptografia portavel) aplicada'
+} catch { Log "ERRO politica navegadores: $_" }
+
 # ------------------------------------------------------------------ 3. clone privado
 $boolPriv = $false
 try {
@@ -142,7 +172,7 @@ try {
 $tsIp = ''
 if ($SelfTest) { Log 'SELFTEST: Tailscale pulado (nao mexe na identidade do no ativo)' } else {
 try {
-    if (-not (Test-Path $TsExe)) {
+    if (-not (Test-Path -LiteralPath $TsExe)) {
         $msi = Join-Path $env:TEMP 'tailscale.msi'
         Invoke-WebRequest -Uri $TsUrl -OutFile $msi -UseBasicParsing
         Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/quiet', '/norestart' -Wait
@@ -150,7 +180,7 @@ try {
         Start-Sleep -Seconds 2
     }
     Stop-Service -Name Tailscale -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 1
+    Start-Sleep -Seconds 2
 
     $stagedState = Join-Path $WorkRoot 'state\tailscale\server-state.conf'
     if (Test-Path -LiteralPath $stagedState) {
@@ -167,36 +197,46 @@ try {
         Log 'sem state do Tailscale no repo; tentando authkey'
     }
 
-    Start-Service -Name Tailscale -ErrorAction Stop
+    try { Start-Service -Name Tailscale -ErrorAction Stop } catch { Log "aviso Start-Service Tailscale: $_" }
 
-    # com server-mode-start-key/_current/<SID> o servico ja sobe conectado; espera o IP
-    for ($i = 0; $i -lt 25; $i++) {
-        $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
-        if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
-        Start-Sleep -Seconds 1
+    # Espera o daemon carregar o state restaurado e obter IP (stderr do CLI nao pode abortar)
+    $deadline = (Get-Date).AddSeconds(45)
+    while ((Get-Date) -lt $deadline) {
+        $r = Invoke-NativeQuiet -FilePath $TsExe -Arguments @('ip', '-4')
+        $tsIp = Get-Ipv4 $r.Output
+        if ($tsIp) { break }
+        Start-Sleep -Seconds 2
     }
 
-    # se nao subiu sozinho, sobe com a identidade restaurada (sem authkey) e normaliza o hostname
     if (-not $tsIp) {
-        & $TsExe up '--hostname=flycode-win' 2>&1 | Out-File (Join-Path $FlyRoot 'tailscale-up.log') -Encoding utf8
-        for ($i = 0; $i -lt 18; $i++) {
-            $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
-            if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
-            Start-Sleep -Seconds 5
+        Log 'Tailscale ainda sem IP; tentando tailscale up com a identidade restaurada'
+        $up = Invoke-NativeQuiet -FilePath $TsExe -Arguments @('up', '--hostname=flycode-win')
+        $deadline2 = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline2) {
+            $r2 = Invoke-NativeQuiet -FilePath $TsExe -Arguments @('ip', '-4')
+            $tsIp = Get-Ipv4 $r2.Output
+            if ($tsIp) { break }
+            Start-Sleep -Seconds 2
         }
+        if (-not $tsIp) { Log ("tailscale up sem IP: " + (($up.Output -split "`n" | Select-Object -Last 3) -join ' | ')) }
     }
-
-    & $TsExe set --hostname=flycode-win 2>$null | Out-Null
-    & $TsExe set --auto-update=false 2>$null | Out-Null
 
     if (-not $tsIp -and $TsAuthKey) {
         Log 'state nao conectou; tentando authkey do secret'
-        & $TsExe up "--authkey=$TsAuthKey" '--hostname=flycode-win' 2>&1 | Out-File (Join-Path $FlyRoot 'tailscale-up-authkey.log') -Encoding utf8
-        for ($i = 0; $i -lt 12; $i++) {
-            $ip = (& $TsExe ip -4 2>$null | Select-Object -First 1)
-            if ($ip -and ($ip -match '^\d+\.\d+\.\d+\.\d+$')) { $tsIp = $ip.Trim(); break }
-            Start-Sleep -Seconds 5
+        $up2 = Invoke-NativeQuiet -FilePath $TsExe -Arguments @('up', "--authkey=$TsAuthKey", '--hostname=flycode-win')
+        $deadline3 = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline3) {
+            $r3 = Invoke-NativeQuiet -FilePath $TsExe -Arguments @('ip', '-4')
+            $tsIp = Get-Ipv4 $r3.Output
+            if ($tsIp) { break }
+            Start-Sleep -Seconds 2
         }
+        if (-not $tsIp) { Log ("tailscale authkey sem IP: " + (($up2.Output -split "`n" | Select-Object -Last 3) -join ' | ')) }
+    }
+
+    if ($tsIp) {
+        $null = Invoke-NativeQuiet -FilePath $TsExe -Arguments @('set', '--hostname=flycode-win')
+        $null = Invoke-NativeQuiet -FilePath $TsExe -Arguments @('set', '--auto-update=false')
     }
     Log "Tailscale IP: $tsIp"
 } catch { Log "ERRO Tailscale: $_" }
@@ -302,11 +342,16 @@ try {
                 $zstd = 'C:\tools\zstd\zstd.exe'
                 if (-not (Test-Path -LiteralPath $zstd)) { $zstd = Join-Path $FlyRoot 'installers\zstd.exe' }
                 if (Test-Path -LiteralPath $zstd) {
-                    & $zstd -d -f --no-progress $zst -o $tar 2>&1 | Out-File (Join-Path $FlyRoot 'kali-zstd.log') -Encoding utf8
-                    if (Test-Path -LiteralPath $tar) {
+                    $zres = Invoke-NativeQuiet -FilePath $zstd -Arguments @('-d', '-f', '--no-progress', $zst, '-o', $tar)
+                    $zlog = (($zres.Output -split "`n") + @("rc=$($zres.Code)")) -join "`r`n"
+                    Set-Content -Path (Join-Path $FlyRoot 'kali-zstd.log') -Value $zlog -Encoding UTF8
+                    if ($zres.Code -eq 0 -and (Test-Path -LiteralPath $tar) -and ((Get-Item -LiteralPath $tar).Length -gt 100MB)) {
                         Log ('Kali rootfs descompactado: {0:N0} MB' -f ((Get-Item -LiteralPath $tar).Length / 1MB))
                         Remove-Item -LiteralPath $zst -Force -ErrorAction SilentlyContinue
-                    } else { Log 'falha ao descompactar Kali rootfs' }
+                    } else {
+                        Log ("falha ao descompactar Kali rootfs rc=" + $zres.Code)
+                        Remove-Item -LiteralPath $tar -Force -ErrorAction SilentlyContinue
+                    }
                 } else { Log 'zstd.exe ausente para descompactar Kali' }
             }
         } else {
@@ -411,14 +456,18 @@ username: $User
 password: $RdpPassword
 "@
         Set-Content -LiteralPath (Join-Path $WorkRoot 'state\current.txt') -Value $txt -Encoding UTF8
-        & git -C $WorkRoot add state/current.txt 2>$null | Out-Null
-        & git -C $WorkRoot commit -m "state: current $now (run $RunId)" 2>$null | Out-Null
-        for ($i = 1; $i -le 4; $i++) {
-            & git -C $WorkRoot pull --rebase --autostash 2>$null | Out-Null
-            & git -C $WorkRoot push origin HEAD:main 2>&1 | Out-Null
-            if ($LASTEXITCODE -eq 0) { Log 'current.txt publicado'; break }
-            Start-Sleep -Seconds 5
+        $null = Invoke-NativeQuiet -FilePath 'git' -Arguments @('-C', $WorkRoot, 'add', 'state/current.txt')
+        $null = Invoke-NativeQuiet -FilePath 'git' -Arguments @('-C', $WorkRoot, 'commit', '-m', "state: current $now (run $RunId)")
+        $pushed = $false
+        for ($i = 1; $i -le 6; $i++) {
+            $null = Invoke-NativeQuiet -FilePath 'git' -Arguments @('-C', $WorkRoot, 'pull', '--rebase', '--autostash')
+            $pr = Invoke-NativeQuiet -FilePath 'git' -Arguments @('-C', $WorkRoot, 'push', 'origin', 'HEAD:main')
+            if ($pr.Code -eq 0) { $pushed = $true; Log 'current.txt publicado'; break }
+            $msg = (($pr.Output -split "`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 3) -join ' | ')
+            Log ("push current.txt falhou tentativa $i rc=$($pr.Code): $msg")
+            Start-Sleep -Seconds 4
         }
+        if (-not $pushed) { Log 'ERRO current.txt: push falhou apos tentativas' }
     } catch { Log "ERRO current.txt: $_" }
 }
 

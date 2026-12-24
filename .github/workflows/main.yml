@@ -40,16 +40,14 @@ jobs:
           if (Test-Path $ready) { Write-Host 'perfil Skyro pronto (user_ready.txt)' }
           else { Write-Warning 'setup_user nao terminou em 10 min; segue mesmo assim' }
 
-      - name: Iniciar sync privado (snapshots a cada 2 min)
+      - name: Sync inicial (snapshot do boot)
         shell: powershell
         run: |
           $script = Join-Path $env:GITHUB_WORKSPACE 'persist\sync-private.ps1'
           if (Test-Path $script) {
             # uma passada imediata (sincrona) para garantir o estado no repo
             try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -Once *> 'C:\flycode\sync-boot.log' } catch {}
-            # loop em background
-            Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$script`"" -WindowStyle Hidden -RedirectStandardOutput 'C:\flycode\sync-loop.log' -RedirectStandardError 'C:\flycode\sync-loop.err'
-            Write-Host 'sync privado em background (120s)'
+            Write-Host 'sync inicial executado; loop periodico roda na etapa Manter conexao'
           } else {
             Write-Warning "sync-private.ps1 nao encontrado"
           }
@@ -76,6 +74,10 @@ jobs:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
           $repo = "${{ github.repository }}"
+          $syncScript = Join-Path $env:GITHUB_WORKSPACE 'persist\sync-private.ps1'
+          $syncLog = 'C:\flycode\sync-loop.log'
+          $lastSync = [DateTime]::MinValue
+          $lastDb = [DateTime]::MinValue
           $startEpoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           $f = 'C:\flycode\job_start_epoch.txt'
           if (Test-Path $f) {
@@ -94,7 +96,33 @@ jobs:
           while ($true) {
             $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             $elapsedMin = ($now - $startEpoch) / 60.0
+            $nowDt = Get-Date
+
+            # Sync periodico dentro desta etapa longa (processos em background de outra etapa sao encerrados pelo runner)
+            if ((Test-Path $syncScript) -and (($nowDt - $lastSync).TotalSeconds -ge 120)) {
+              $doDb = (($nowDt - $lastDb).TotalSeconds -ge 240)
+              try {
+                if ($doDb) {
+                  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $syncScript -Once *>> $syncLog
+                } else {
+                  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $syncScript -Once -NoDb *>> $syncLog
+                }
+              } catch { Add-Content -Path $syncLog -Value ("[{0}] sync erro: {1}" -f (Get-Date -Format 'HH:mm:ss'), $_.Exception.Message) -ErrorAction SilentlyContinue }
+              $lastSync = Get-Date
+              if ($doDb) { $lastDb = $lastSync }
+            }
+
             if (-not $dispatched -and $elapsedMin -ge $dispatchAtMin) {
+              # Snapshot final (git + bancos + perfis) imediatamente antes do handoff
+              if (Test-Path $syncScript) {
+                try {
+                  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $syncScript -Once *>> $syncLog
+                } catch {
+                  Add-Content -Path $syncLog -Value ("[{0}] sync final erro: {1}" -f (Get-Date -Format 'HH:mm:ss'), $_.Exception.Message) -ErrorAction SilentlyContinue
+                }
+                $lastSync = Get-Date
+                $lastDb = $lastSync
+              }
               try {
                 $headers = @{
                   Authorization = "Bearer $env:GH_PAT"

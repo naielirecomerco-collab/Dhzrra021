@@ -136,11 +136,28 @@ if (Test-Path -LiteralPath $instSrc) {
     }
 }
 
-# 4. perfis de apps restaurados (Chrome, Discord, Rune, OpenCode desktop, atalhos)
+# 4. perfis de apps restaurados (Chrome, Edge, Discord, Rune, OpenCode desktop, atalhos)
 $ud = Join-Path $StageRoot 'userdata'
 if (Test-Path -LiteralPath $ud) {
+    # DPAPI primeiro: as chaves precisam existir antes de Chrome/Edge/Discord/VS Code abrirem
+    if (Test-Path (Join-Path $ud 'DPAPI\Protect')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'DPAPI\Protect') -Dst (Join-Path $home2 'AppData\Roaming\Microsoft\Protect')
+        Log 'DPAPI Protect restaurado'
+    }
+    if (Test-Path (Join-Path $ud 'DPAPI\RoamingCredentials')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'DPAPI\RoamingCredentials') -Dst (Join-Path $home2 'AppData\Roaming\Microsoft\Credentials')
+    }
+    if (Test-Path (Join-Path $ud 'DPAPI\LocalCredentials')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'DPAPI\LocalCredentials') -Dst (Join-Path $home2 'AppData\Local\Microsoft\Credentials')
+    }
+    if (Test-Path (Join-Path $ud 'DPAPI\SystemCertificates')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'DPAPI\SystemCertificates') -Dst (Join-Path $home2 'AppData\Roaming\Microsoft\SystemCertificates')
+    }
     if (Test-Path (Join-Path $ud 'Chrome\User Data')) {
         Invoke-Robocopy -Src (Join-Path $ud 'Chrome\User Data') -Dst (Join-Path $home2 'AppData\Local\Google\Chrome\User Data')
+    }
+    if (Test-Path (Join-Path $ud 'Edge\User Data')) {
+        Invoke-Robocopy -Src (Join-Path $ud 'Edge\User Data') -Dst (Join-Path $home2 'AppData\Local\Microsoft\Edge\User Data')
     }
     if (Test-Path (Join-Path $ud 'Discord')) {
         Invoke-Robocopy -Src (Join-Path $ud 'Discord') -Dst (Join-Path $home2 'AppData\Roaming\discord')
@@ -161,6 +178,16 @@ if (Test-Path -LiteralPath $ud) {
         Invoke-Robocopy -Src (Join-Path $ud 'Desktop') -Dst (Join-Path $home2 'Desktop')
     }
     Log 'perfis de apps restaurados'
+
+    # Chrome/Edge sem App-Bound Encryption (cookies DPAPI portaveis entre VMs)
+    try {
+        foreach ($pol in @('HKCU:\Software\Policies\Google\Chrome', 'HKCU:\Software\Policies\Microsoft\Edge')) {
+            New-Item -Path $pol -Force | Out-Null
+            Set-ItemProperty -Path $pol -Name 'ApplicationBoundEncryptionEnabled' -Value 0 -Type DWord
+        }
+        $sidNow = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Log "politica navegadores aplicada; SID Skyro=$sidNow"
+    } catch { Log "ERRO politica navegadores: $_" }
 } else {
     Log 'sem stage\userdata (primeiro boot sem zip de perfis)'
 }
