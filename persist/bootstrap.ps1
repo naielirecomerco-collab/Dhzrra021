@@ -135,9 +135,9 @@ try {
     netsh advfirewall firewall delete rule name="Flycode-PC-8778" 2>$null | Out-Null
     netsh advfirewall firewall add rule name="Flycode-PC-8778" dir=in action=allow protocol=TCP localport=8778 | Out-Null
     if (Get-Service -Name TermService -ErrorAction SilentlyContinue) { Restart-Service -Name TermService -Force }
-    & powercfg /change standby-timeout-ac 0 2>$null | Out-Null
-    & powercfg /change hibernate-timeout-ac 0 2>$null | Out-Null
-    & powercfg /change monitor-timeout-ac 0 2>$null | Out-Null
+    $null = Invoke-NativeQuiet -FilePath 'powercfg' -Arguments @('/change', 'standby-timeout-ac', '0')
+    $null = Invoke-NativeQuiet -FilePath 'powercfg' -Arguments @('/change', 'hibernate-timeout-ac', '0')
+    $null = Invoke-NativeQuiet -FilePath 'powercfg' -Arguments @('/change', 'monitor-timeout-ac', '0')
     Log 'RDP configurado'
 } catch { Log "ERRO RDP: $_" }
 
@@ -145,7 +145,7 @@ try {
 try {
     foreach ($pol in @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'HKLM:\SOFTWARE\Policies\Microsoft\Edge')) {
         New-Item -Path $pol -Force | Out-Null
-        Set-ItemProperty -Path $pol -Name 'ApplicationBoundEncryptionEnabled' -Value 0 -Type DWord
+        New-ItemProperty -Path $pol -Name 'ApplicationBoundEncryptionEnabled' -Value 0 -PropertyType DWord -Force | Out-Null
     }
     Log 'politica navegadores (criptografia portavel) aplicada'
 } catch { Log "ERRO politica navegadores: $_" }
@@ -157,11 +157,12 @@ try {
     $b64 = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$Pat"))
     if (Test-Path -LiteralPath $WorkRoot) { Remove-Item -Recurse -Force -LiteralPath $WorkRoot -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $WorkRoot) | Out-Null
-    & git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $b64" clone --quiet "https://github.com/$Owner/$PrivRepo.git" $WorkRoot 2>&1 | Out-File (Join-Path $FlyRoot 'clone.log') -Encoding utf8
-    if (-not (Test-Path (Join-Path $WorkRoot '.git'))) { throw 'clone nao criou .git' }
-    & git -C $WorkRoot config 'http.https://github.com/.extraheader' "AUTHORIZATION: basic $b64"
-    & git -C $WorkRoot config user.email 'autosync@local'
-    & git -C $WorkRoot config user.name 'autosync'
+    $cl = Invoke-NativeQuiet -FilePath 'git' -Arguments @('-c', "http.https://github.com/.extraheader=AUTHORIZATION: basic $b64", 'clone', '--quiet', "https://github.com/$Owner/$PrivRepo.git", $WorkRoot)
+    Set-Content -Path (Join-Path $FlyRoot 'clone.log') -Value $cl.Output -Encoding UTF8
+    if (-not (Test-Path (Join-Path $WorkRoot '.git'))) { throw "clone nao criou .git rc=$($cl.Code)" }
+    $null = Invoke-NativeQuiet -FilePath 'git' -Arguments @('-C', $WorkRoot, 'config', 'http.https://github.com/.extraheader', "AUTHORIZATION: basic $b64")
+    $null = Invoke-NativeQuiet -FilePath 'git' -Arguments @('-C', $WorkRoot, 'config', 'user.email', 'autosync@local')
+    $null = Invoke-NativeQuiet -FilePath 'git' -Arguments @('-C', $WorkRoot, 'config', 'user.name', 'autosync')
     $boolPriv = $true
     Log "repo privado clonado em $WorkRoot"
     [void][System.IO.File]::WriteAllText((Join-Path $FlyRoot 'gh_pat.txt'), $Pat)
@@ -272,7 +273,7 @@ try {
         $zipDir = Join-Path $FlyRoot 'userdata_dl'
         if (Test-Path $zipDir) { Remove-Item -Recurse -Force -LiteralPath $zipDir -ErrorAction SilentlyContinue }
         New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
-        & $gh release download 'persist-userdata' -R "$Owner/$PrivRepo" -p 'userdata.zip' -D $zipDir --clobber 2>$null | Out-Null
+        $null = Invoke-NativeQuiet -FilePath $gh -Arguments @('release', 'download', 'persist-userdata', '-R', "$Owner/$PrivRepo", '-p', 'userdata.zip', '-D', $zipDir, '--clobber')
         $zip = Join-Path $zipDir 'userdata.zip'
         if (Test-Path -LiteralPath $zip) {
             $ud = Join-Path $StageRoot 'userdata'
@@ -291,7 +292,7 @@ try {
         $dbDl = Join-Path $FlyRoot 'db_snapshot'
         if (Test-Path $dbDl) { Remove-Item -Recurse -Force -LiteralPath $dbDl -ErrorAction SilentlyContinue }
         New-Item -ItemType Directory -Force -Path $dbDl | Out-Null
-        & $gh release download 'state-db' -R "$Owner/$PrivRepo" -D $dbDl --clobber 2>$null | Out-Null
+        $null = Invoke-NativeQuiet -FilePath $gh -Arguments @('release', 'download', 'state-db', '-R', "$Owner/$PrivRepo", '-D', $dbDl, '--clobber')
         $dbDst = Join-Path $StageRoot 'share\opencode'
         New-Item -ItemType Directory -Force -Path $dbDst | Out-Null
         if (Test-Path -LiteralPath (Join-Path $dbDl 'opencode.db')) {
@@ -321,7 +322,7 @@ try {
         $env:GH_TOKEN = $Pat
         $instDir = Join-Path $FlyRoot 'installers'
         New-Item -ItemType Directory -Force -Path $instDir | Out-Null
-        & $gh release download 'persist-assets' -R "$Owner/$PrivRepo" -D $instDir --clobber 2>$null | Out-Null
+        $null = Invoke-NativeQuiet -FilePath $gh -Arguments @('release', 'download', 'persist-assets', '-R', "$Owner/$PrivRepo", '-D', $instDir, '--clobber')
         Log ("instaladores: " + ((Get-ChildItem $instDir -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ', '))
     }
 } catch { Log "ERRO baixar instaladores: $_" }
@@ -335,7 +336,7 @@ try {
         New-Item -ItemType Directory -Force -Path $kaliDl | Out-Null
         $zst = Join-Path $kaliDl 'kali-rootfs.tar.zst'
         $tar = Join-Path $kaliDl 'kali-rootfs.tar'
-        & $gh release download 'persist-kali' -R "$Owner/$PrivRepo" -p 'kali-rootfs.tar.zst' -D $kaliDl --clobber 2>$null | Out-Null
+        $null = Invoke-NativeQuiet -FilePath $gh -Arguments @('release', 'download', 'persist-kali', '-R', "$Owner/$PrivRepo", '-p', 'kali-rootfs.tar.zst', '-D', $kaliDl, '--clobber')
         if (Test-Path -LiteralPath $zst) {
             Log ('Kali rootfs baixado (zst): {0:N1} MB' -f ((Get-Item -LiteralPath $zst).Length / 1MB))
             if (-not (Test-Path -LiteralPath $tar)) {
@@ -367,7 +368,7 @@ try {
         $env:GH_TOKEN = $Pat
         $vscDl = Join-Path $FlyRoot 'vscode-dl'
         New-Item -ItemType Directory -Force -Path $vscDl | Out-Null
-        & $gh release download 'persist-vscode' -R "$Owner/$PrivRepo" -p 'vscode-extensions.zip' -D $vscDl --clobber 2>$null | Out-Null
+        $null = Invoke-NativeQuiet -FilePath $gh -Arguments @('release', 'download', 'persist-vscode', '-R', "$Owner/$PrivRepo", '-p', 'vscode-extensions.zip', '-D', $vscDl, '--clobber')
         $vscZip = Join-Path $vscDl 'vscode-extensions.zip'
         if (Test-Path -LiteralPath $vscZip) {
             Log ('VS Code extensoes baixadas: {0:N1} MB' -f ((Get-Item -LiteralPath $vscZip).Length / 1MB))

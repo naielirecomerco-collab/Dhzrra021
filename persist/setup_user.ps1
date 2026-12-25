@@ -24,6 +24,81 @@ function Invoke-Robocopy([string]$Src, [string]$Dst, [string[]]$ExcludeDirs = @(
     & robocopy @a | Out-Null
 }
 
+function Unprotect-PortableBytes($Wrapped, [string]$Pass) {
+    $salt = [Convert]::FromBase64String([string]$Wrapped.salt)
+    $iv = [Convert]::FromBase64String([string]$Wrapped.iv)
+    $ct = [Convert]::FromBase64String([string]$Wrapped.ct)
+    $mac = [Convert]::FromBase64String([string]$Wrapped.mac)
+    $iter = 100000
+    if ($Wrapped.iter) { $iter = [int]$Wrapped.iter }
+    $kdf = New-Object System.Security.Cryptography.Rfc2898DeriveBytes([Text.Encoding]::UTF8.GetBytes($Pass), $salt, $iter)
+    $km = $kdf.GetBytes(64)
+    [byte[]]$aesKey = $km[0..31]
+    [byte[]]$macKey = $km[32..63]
+    $hmac = [System.Security.Cryptography.HMACSHA256]::Create()
+    $hmac.Key = $macKey
+    $calc = $hmac.ComputeHash([byte[]]($iv + $ct))
+    $hmac.Dispose()
+    if ([Convert]::ToBase64String($calc) -ne [Convert]::ToBase64String($mac)) { throw 'MAC invalido' }
+    $aes = [System.Security.Cryptography.Aes]::Create()
+    $aes.Mode = 'CBC'; $aes.Padding = 'PKCS7'; $aes.Key = $aesKey; $aes.IV = $iv
+    $dec = $aes.CreateDecryptor()
+    $pt = $dec.TransformFinalBlock($ct, 0, $ct.Length)
+    $dec.Dispose(); $aes.Dispose()
+    return ,$pt
+}
+
+# Se o DPAPI nativo nao decifrar o os_crypt do navegador (VM nova com SID diferente
+# ou senha alterada), re-embrulha a chave portavel com o DPAPI do usuario atual.
+function Repair-BrowserDpapiKeys([string]$StageUserData, [string]$HomeDir) {
+    $keysFile = Join-Path $StageUserData 'DPAPI\browser_keys.json'
+    if (-not (Test-Path -LiteralPath $keysFile)) { Log 'DPAPI portavel: browser_keys.json ausente'; return }
+    $side = Join-Path $HomeDir 'AppData\Local\Flycode\browser_keys.json'
+    try {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $side) | Out-Null
+        Copy-Item -LiteralPath $keysFile -Destination $side -Force
+    } catch { }
+    $pat = ''
+    try { $pat = (Get-Content -LiteralPath (Join-Path $FlyRoot 'gh_pat.txt') -Raw).Trim() } catch { }
+    if (-not $pat) { Log 'DPAPI portavel: PAT ausente; reparo pulado'; return }
+    Add-Type -AssemblyName System.Security
+    $doc = $null
+    try { $doc = Get-Content -LiteralPath $keysFile -Raw | ConvertFrom-Json } catch { Log ("DPAPI portavel: json invalido: " + $_.Exception.Message); return }
+    foreach ($item in @($doc.items)) {
+        $id = [string]$item.id
+        $lsPath = Join-Path $HomeDir ([string]$item.local_state_rel)
+        if (-not (Test-Path -LiteralPath $lsPath)) { continue }
+        $text = [IO.File]::ReadAllText($lsPath)
+        $ls = $null
+        try { $ls = $text | ConvertFrom-Json } catch { Log "DPAPI $id`: Local State invalido"; continue }
+        $ek = [string]$ls.os_crypt.encrypted_key
+        if (-not $ek) { Log "DPAPI $id`: sem os_crypt.encrypted_key"; continue }
+        $nativeOk = $false
+        try {
+            $blob = [Convert]::FromBase64String($ek)
+            if ($blob.Length -gt 5 -and [Text.Encoding]::ASCII.GetString($blob, 0, 5) -eq 'DPAPI') {
+                [byte[]]$encKey = New-Object byte[] ($blob.Length - 5)
+                [Array]::Copy($blob, 5, $encKey, 0, $encKey.Length)
+                $chk = [System.Security.Cryptography.ProtectedData]::Unprotect($encKey, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+                if ($chk -and $chk.Length -eq 32) { $nativeOk = $true }
+            }
+        } catch { $nativeOk = $false }
+        if ($nativeOk) { Log "DPAPI nativo OK: $id"; continue }
+        try {
+            [byte[]]$raw = Unprotect-PortableBytes $item.wrapped $pat
+            if (-not $raw -or $raw.Length -ne 32) { throw 'chave portavel invalida' }
+            $newBlob = [System.Security.Cryptography.ProtectedData]::Protect($raw, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+            $newEk = [Convert]::ToBase64String([byte[]]([Text.Encoding]::ASCII.GetBytes('DPAPI') + $newBlob))
+            $newText = $text.Replace($ek, $newEk)
+            if ($newText -eq $text) { throw 'encrypted_key nao encontrado no Local State' }
+            [IO.File]::WriteAllText($lsPath, $newText, (New-Object Text.UTF8Encoding($false)))
+            $chk2 = [System.Security.Cryptography.ProtectedData]::Unprotect($newBlob, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+            if ([Convert]::ToBase64String($chk2) -ne [Convert]::ToBase64String($raw)) { throw 'roundtrip DPAPI falhou' }
+            Log "DPAPI rewrap OK: $id"
+        } catch { Log ("DPAPI rewrap ERRO $id`: " + $_.Exception.Message) }
+    }
+}
+
 function Install-Wait([string]$File, [string]$Arguments, [string]$CheckPath, [int]$TimeoutSec = 240) {
     try {
         Log ("executando " + (Split-Path $File -Leaf) + " $Arguments")
@@ -183,11 +258,12 @@ if (Test-Path -LiteralPath $ud) {
     try {
         foreach ($pol in @('HKCU:\Software\Policies\Google\Chrome', 'HKCU:\Software\Policies\Microsoft\Edge')) {
             New-Item -Path $pol -Force | Out-Null
-            Set-ItemProperty -Path $pol -Name 'ApplicationBoundEncryptionEnabled' -Value 0 -Type DWord
+            New-ItemProperty -Path $pol -Name 'ApplicationBoundEncryptionEnabled' -Value 0 -PropertyType DWord -Force | Out-Null
         }
         $sidNow = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         Log "politica navegadores aplicada; SID Skyro=$sidNow"
     } catch { Log "ERRO politica navegadores: $_" }
+    try { Repair-BrowserDpapiKeys $ud $home2 } catch { Log "ERRO reparo DPAPI: $_" }
 } else {
     Log 'sem stage\userdata (primeiro boot sem zip de perfis)'
 }
